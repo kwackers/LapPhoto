@@ -29,28 +29,18 @@
           {{ !face.person_id ? $t('face_review.unassigned') : face.confirmed ? $t('face_review.confirmed') : $t('face_review.automatic') }}
         </div>
         <div class="flex flex-col gap-2 mt-auto" role="group" :aria-label="$t('face_review.actions_for', { file: face.file_name })">
-          <label v-if="suggestions || (!notFaces && face.person_id)" class="flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" class="checkbox checkbox-sm" :checked="isSelected(face, 'confirm')" :disabled="saving || loading"
-              @change="selectAction($event, face, 'confirm')" />{{ $t(suggestions ? 'face_review.yes' : 'face_review.confirm') }}
-          </label>
-          <label v-if="suggestions" class="flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" class="checkbox checkbox-sm" :checked="isSelected(face, 'reject')" :disabled="saving || loading"
-              @change="selectAction($event, face, 'reject')" />{{ $t('face_review.no') }}
-          </label>
-          <label v-if="notFaces" class="flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" class="checkbox checkbox-sm" :checked="isSelected(face, 'restore_face')" :disabled="saving || loading"
-              @change="selectAction($event, face, 'restore_face')" />{{ $t('people_control.restore_face') }}
-          </label>
+          <FaceReviewChoice v-if="suggestions || (!notFaces && face.person_id)" :checked="isSelected(face, 'confirm')" :disabled="saving || loading"
+            :label="$t(suggestions ? 'face_review.yes' : 'face_review.confirm')" @toggle="toggle(face, 'confirm')" />
+          <FaceReviewChoice v-if="suggestions" :checked="isSelected(face, 'reject')" :disabled="saving || loading"
+            :label="$t('face_review.no')" @toggle="toggle(face, 'reject')" />
+          <FaceReviewChoice v-if="notFaces" :checked="isSelected(face, 'restore_face')" :disabled="saving || loading"
+            :label="$t('people_control.restore_face')" @toggle="toggle(face, 'restore_face')" />
           <template v-else>
-            <label class="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" class="checkbox checkbox-sm" :checked="isSelected(face, 'correct')" :disabled="saving || loading"
-                @change="selectAction($event, face, 'correct')" />{{ $t('face_review.correct') }}
-            </label>
+            <FaceReviewChoice :checked="isSelected(face, 'correct')" :disabled="saving || loading"
+              :label="$t('face_review.correct')" @toggle="toggle(face, 'correct')" />
             <span v-if="isSelected(face, 'correct')" class="text-xs text-primary break-words">{{ correctionLabel(face) }}</span>
-            <label class="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" class="checkbox checkbox-sm" :checked="isSelected(face, 'not_face')" :disabled="saving || loading"
-                @change="selectAction($event, face, 'not_face')" />{{ $t('people_control.not_face') }}
-            </label>
+            <FaceReviewChoice :checked="isSelected(face, 'not_face')" :disabled="saving || loading"
+              :label="$t('people_control.not_face')" @toggle="toggle(face, 'not_face')" />
           </template>
         </div>
       </article>
@@ -79,6 +69,7 @@ import { IconPerson } from '@/common/icons';
 import ModalDialog from '@/components/ModalDialog.vue';
 import AssignFaceDialog from '@/components/AssignFaceDialog.vue';
 import FacePhotoDialog from '@/components/FacePhotoDialog.vue';
+import FaceReviewChoice from '@/components/FaceReviewChoice.vue';
 const props = defineProps<{ person?: { id: number; name: string }; fileId?: number; suggestions?: boolean; notFaces?: boolean }>();
 const emit = defineEmits(['close', 'changed']);
 const { t } = useI18n();
@@ -146,12 +137,6 @@ function toggle(face: ReviewFace, action: string) {
   if (action === 'correct') { editing.value = face; return; }
   const target = props.suggestions ? props.person : face.person_id ? { id: face.person_id, name: face.person_name } : undefined;
   pending.value[face.id] = faceEdit(face, action, ['confirm', 'reject'].includes(action) ? target : undefined);
-}
-function selectAction(event: Event, face: ReviewFace, action: string) {
-  toggle(face, action);
-  // Correct can open a picker without choosing anything. Keep the native
-  // checkbox in sync even when the pending value has not changed yet.
-  (event.target as HTMLInputElement).checked = isSelected(face, action);
 }
 function corrected(edit: FaceReviewEdit) {
   if (!editing.value || editing.value.id !== edit.faceId || !canSelect(editing.value)) return;

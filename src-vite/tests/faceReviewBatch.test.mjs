@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { parse, compileTemplate } from '@vue/compiler-sfc';
-import { ref, reactive, computed, watch, nextTick, effectScope } from 'vue';
+import { ref, reactive, computed, watch, nextTick, effectScope, compile } from 'vue';
 import ts from 'typescript';
 
 const helpers = await readFile(new URL('../src/common/faceReview.ts', import.meta.url), 'utf8');
@@ -51,7 +51,7 @@ async function fixture(t, { props = {}, rows = [face(1), face(2)], save, name = 
     editFaces: async (...args) => { calls.writes.push(JSON.parse(JSON.stringify(args))); if (save) await save(...args); },
   };
   const exposed = name === 'FaceReviewDialog'
-    ? 'pending,pendingCount,faces,grid,offset,loading,saving,error,editing,viewingPhoto,toggle,selectAction,isSelected,corrected,correctionLabel,selectShown,changePage,apply,close,load'
+    ? 'pending,pendingCount,faces,grid,offset,loading,saving,error,editing,viewingPhoto,toggle,isSelected,corrected,correctionLabel,selectShown,changePage,apply,close,load'
     : 'targets,search,selectedId,createNew,loading,save,unassign,close';
   const component = scope.run(() => new Function(...Object.keys(dependencies),
     components[name] + `\nreturn {${exposed}};`)(...Object.values(dependencies)));
@@ -93,20 +93,26 @@ test('the person picker stages an existing person, new name or unassignment with
   assert.deepEqual(f.calls.writes, []);
 });
 
-test('native checkbox changes reflect the pending choice, including cancelled or blocked pickers', async t => {
-  const f = await fixture(t);
-  const row = f.faces.value[0];
-  const input = { checked: true };
-  f.selectAction({ target: input }, row, 'confirm');
-  assert.equal(input.checked, true);
-  input.checked = false; f.selectAction({ target: input }, row, 'confirm');
-  assert.equal(input.checked, false);
-  input.checked = true; f.selectAction({ target: input }, row, 'correct');
-  assert.equal(input.checked, false);
-  f.editing.value = null;
-  input.checked = true; f.loading.value = true; f.selectAction({ target: input }, row, 'not_face');
-  assert.equal(input.checked, false);
-  assert.equal(f.pendingCount.value, 0);
+test('a choice renders its tick and accessible state directly from the staged decision', async () => {
+  const source = await readFile(new URL('../src/components/FaceReviewChoice.vue', import.meta.url), 'utf8');
+  const { descriptor } = parse(source);
+  const render = compile(descriptor.template.content);
+  const events = [];
+  const context = { checked: false, disabled: false, label: 'Confirm', $emit: (...args) => events.push(args) };
+  const unchecked = render(context, []);
+  assert.equal(unchecked.props.role, 'checkbox');
+  assert.equal(unchecked.props['aria-checked'], false);
+  assert.notEqual(unchecked.children[0].children[0].type, 'svg');
+  unchecked.props.onClick(); assert.deepEqual(events, [['toggle']]);
+  context.checked = true;
+  const checked = render(context, []);
+  assert.equal(checked.props['aria-checked'], true);
+  assert.equal(checked.children[0].children[0].type, 'svg');
+  context.checked = false; context.disabled = true;
+  const cleared = render(context, []);
+  assert.equal(cleared.props['aria-checked'], false);
+  assert.equal(cleared.props.disabled, true);
+  assert.notEqual(cleared.children[0].children[0].type, 'svg');
 });
 
 test('cancelling a correction retains the old choice; completing it stages and reticking clears it', async t => {
