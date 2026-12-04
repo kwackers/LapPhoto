@@ -335,7 +335,7 @@ const personRename = createPersonRename(renameState, {
   saved: async person => {
     if (!isPersonMounted) return;
     selectPerson(person);
-    await loadPersons();
+    await loadPersons(true, true);
     emit('editDataChanged');
   },
 });
@@ -486,7 +486,11 @@ watch(() => config.settings.personSort, () => {
   loadPersons();
 });
 watch(personFilter, () => { cancelRenamePerson(); void loadPersons(true, true); });
-watch(() => libConfig._libraryId, () => { ignorePerson.value = null; faceReview.value = null; });
+watch(() => libConfig._libraryId, () => {
+  ignorePerson.value = null; faceReview.value = null;
+  personRename.invalidate(); selectedPerson.value = null;
+  void loadPersons(true, true); void loadLastMerge(); void checkFaceStats();
+});
 
 watch(personSearch, () => {
   if (personSearchTimer) clearTimeout(personSearchTimer);
@@ -548,9 +552,8 @@ async function loadPersons(reset = true, validateSelectedPerson = false) {
           libConfig.person.name = null;
         }
       }
-      allPersons.value = reset
-        ? page.persons
-        : [...allPersons.value, ...page.persons];
+      const people = page.persons.map(person => ({ ...person, _libraryId: libraryId }));
+      allPersons.value = reset ? people : [...allPersons.value, ...people];
       if (selectedPerson.value && !isRenamingPerson.value) {
         selectedPerson.value = allPersons.value.find(person => person.id === selectedPerson.value.id) || selectedPerson.value;
       }
@@ -608,7 +611,8 @@ function cancelRenamePerson() {
 
 async function changeIgnored(person: any, ignored: boolean) {
   if (peopleSaving.value || !person) return;
-  const libraryId = libConfig._libraryId;
+  const libraryId = person._libraryId || libConfig._libraryId;
+  if (libraryId !== libConfig._libraryId) { ignorePerson.value = null; return; }
   peopleSaving.value = true;
   try {
     await setPersonIgnored(libraryId, person, ignored);
