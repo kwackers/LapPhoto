@@ -15,6 +15,7 @@ pub struct ReviewFace {
     pub confirmed: bool,
     pub revision: i64,
     pub similarity: Option<f32>,
+    pub is_not_face: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +26,8 @@ pub struct ReviewRequest {
     pub offset: usize,
     pub limit: usize,
     pub max_distance: Option<f32>,
+    #[serde(default)]
+    pub not_faces: bool,
 }
 #[derive(Serialize)]
 pub struct ReviewPage {
@@ -38,7 +41,7 @@ struct Candidate {
 }
 
 fn candidates(conn: &Connection) -> Result<Vec<Candidate>, String> {
-    let mut stmt = conn.prepare("SELECT f.id,f.file_id,a.name,f.person_id,p.name,f.confirmed,f.review_revision,f.embedding
+    let mut stmt = conn.prepare("SELECT f.id,f.file_id,a.name,f.person_id,p.name,f.confirmed,f.review_revision,f.embedding,f.is_not_face
         FROM faces f JOIN afiles a ON a.id=f.file_id LEFT JOIN persons p ON p.id=f.person_id ORDER BY f.id")
         .map_err(|e| e.to_string())?;
     let result = stmt
@@ -54,6 +57,7 @@ fn candidates(conn: &Connection) -> Result<Vec<Candidate>, String> {
                     confirmed: r.get(5)?,
                     revision: r.get(6)?,
                     similarity: None,
+                    is_not_face: r.get(8)?,
                 },
                 embedding: bytes.as_deref().and_then(parse_embedding),
             })
@@ -84,12 +88,16 @@ fn resemblance(reference: &[&[f32]], embedding: &[f32]) -> Option<f32> {
 }
 
 pub fn page(conn: &Connection, request: &ReviewRequest) -> Result<ReviewPage, String> {
+    if request.not_faces && request.suggestions { return Err("Rejected regions cannot be match suggestions.".into()); }
     if request.suggestions && request.person_id.is_none() {
         return Err("Choose a person to review suggestions for.".into());
     }
     let mut rows = candidates(conn)?;
+    rows.retain(|r|r.face.is_not_face==request.not_faces);
     if request.suggestions {
         let person = request.person_id.unwrap();
+        let ignored:bool=conn.query_row("SELECT is_ignored FROM persons WHERE id=?1",[person],|r|r.get(0)).optional().map_err(|e|e.to_string())?.unwrap_or(false);
+        if ignored { return Err("Restore this ignored person before reviewing suggestions.".into()); }
         if !conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM persons WHERE id=?1)",
@@ -133,10 +141,15 @@ pub fn page(conn: &Connection, request: &ReviewRequest) -> Result<ReviewPage, St
         if !cutoff.is_finite() || !(0.1..=0.9).contains(&cutoff) {
             return Err("Invalid suggestion distance.".into());
         }
+        let ignored_faces: HashSet<i64>={
+            let mut stmt=conn.prepare("SELECT f.id FROM faces f JOIN persons p ON p.id=f.person_id WHERE p.is_ignored=1").map_err(|e|e.to_string())?;
+            let ids=stmt.query_map([],|r|r.get(0)).map_err(|e|e.to_string())?.collect::<Result<_,_>>().map_err(|e|e.to_string())?; ids
+        };
         let ranked: Vec<_> = rows
             .iter()
             .filter(|r| {
                 !r.face.confirmed
+                    && !ignored_faces.contains(&r.face.id)
                     && !rejected.contains(&r.face.id)
                     && !occupied.contains(&r.face.file_id)
             })
@@ -173,7 +186,7 @@ pub fn page(conn: &Connection, request: &ReviewRequest) -> Result<ReviewPage, St
         rows.retain(|r| match (request.person_id, request.file_id) {
             (_, Some(file)) => r.face.file_id == file,
             (Some(person), None) => r.face.person_id == Some(person),
-            (None, None) => r.face.person_id.is_none(),
+            (None, None) => request.not_faces || r.face.person_id.is_none(),
         });
     }
     let total = rows.len();
@@ -194,8 +207,8 @@ pub fn page(conn: &Connection, request: &ReviewRequest) -> Result<ReviewPage, St
 pub fn targets(conn: &Connection, search: &str) -> Result<Vec<Person>, String> {
     let key = search.trim().to_lowercase();
     let id = key.strip_prefix('#').and_then(|id| id.parse::<i64>().ok());
-    let mut stmt=conn.prepare("SELECT p.id,p.name,COUNT(DISTINCT f.file_id),p.thumbnail
-        FROM persons p LEFT JOIN faces f ON f.person_id=p.id GROUP BY p.id
+    let mut stmt=conn.prepare("SELECT p.id,p.name,COUNT(DISTINCT f.file_id),p.thumbnail,p.is_named,p.is_ignored
+        FROM persons p LEFT JOIN faces f ON f.person_id=p.id AND f.is_not_face=0 WHERE p.is_ignored=0 GROUP BY p.id
         HAVING p.is_manual=1 OR COUNT(f.id)>0 ORDER BY p.is_manual DESC,COUNT(DISTINCT f.file_id) DESC,p.id")
         .map_err(|e|e.to_string())?;
     use base64::Engine;
@@ -207,6 +220,8 @@ pub fn targets(conn: &Connection, search: &str) -> Result<Vec<Person>, String> {
                 name: r.get(1)?,
                 count: r.get(2)?,
                 thumbnail: thumb.map(|b| base64::engine::general_purpose::STANDARD.encode(b)),
+                is_named: r.get(4)?,
+                is_ignored: r.get(5)?,
             })
         })
         .map_err(|e| e.to_string())?
@@ -241,6 +256,9 @@ pub struct FaceEdit {
 
 fn target(conn: &Connection, edit: &FaceEdit) -> Result<i64, String> {
     if let Some(id) = edit.person_id {
+        if conn.query_row("SELECT is_ignored FROM persons WHERE id=?1",[id],|r|r.get::<_,bool>(0)).optional().map_err(|e|e.to_string())?.unwrap_or(false) {
+            return Err("Restore this ignored person before assigning faces.".into());
+        }
         let name = conn
             .query_row("SELECT name FROM persons WHERE id=?1", [id], |r| {
                 r.get::<_, Option<String>>(0)
@@ -274,7 +292,7 @@ fn target(conn: &Connection, edit: &FaceEdit) -> Result<i64, String> {
         return Err("A person with that name already exists. Choose the existing person.".into());
     }
     conn.execute(
-        "INSERT INTO persons(name,is_manual,created_at) VALUES(?1,1,strftime('%s','now'))",
+        "INSERT INTO persons(name,is_manual,is_named,created_at) VALUES(?1,1,1,strftime('%s','now'))",
         [name],
     )
     .map_err(|e| e.to_string())?;
@@ -306,7 +324,17 @@ pub fn edit(conn: &mut Connection, edits: &[FaceEdit]) -> Result<Vec<i64>, Strin
                 "This face changed since the review was opened. Refresh and try again.".into(),
             );
         }
+        let not_face:bool=tx.query_row("SELECT is_not_face FROM faces WHERE id=?1",[edit.face_id],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if not_face && edit.action != "restore_face" { return Err("Restore this rejected region before correcting its identity.".into()); }
         let assigned = match edit.action.as_str() {
+            "not_face" | "restore_face" => {
+                if edit.action=="restore_face" && !not_face { return Err("This region is already restored. Refresh the review.".into()); }
+                tx.execute("UPDATE faces SET is_not_face=?1 WHERE id=?2",params![edit.action=="not_face",edit.face_id]).map_err(|e|e.to_string())?;
+                if let Some(person)=old {
+                    tx.execute("UPDATE persons SET is_manual=1 WHERE id=?1",[person]).map_err(|e|e.to_string())?;
+                }
+                old
+            }
             "assign" | "confirm" => {
                 let id = target(&tx, edit)?;
                 tx.execute("UPDATE persons SET is_manual=1 WHERE id=?1", [id])
@@ -358,6 +386,9 @@ pub fn edit(conn: &mut Connection, edits: &[FaceEdit]) -> Result<Vec<i64>, Strin
             tx.execute("UPDATE persons SET thumbnail=NULL,cover_face_id=CASE WHEN cover_face_id=?1 AND ?2 IS NOT id THEN NULL ELSE cover_face_id END WHERE id=?3",params![edit.face_id,assigned,person]).map_err(|e|e.to_string())?;
         }
         files.insert(file);
+    }
+    for file in &files {
+        tx.execute("UPDATE afiles SET has_faces=CASE WHEN EXISTS(SELECT 1 FROM faces WHERE file_id=?1 AND is_not_face=0) THEN 1 ELSE 2 END WHERE id=?1",[file]).map_err(|e|e.to_string())?;
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(files.into_iter().collect())
@@ -635,12 +666,13 @@ mod tests {
     fn fixture() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys=ON;
-            CREATE TABLE afiles(id INTEGER PRIMARY KEY,name TEXT);
+            CREATE TABLE afiles(id INTEGER PRIMARY KEY,name TEXT,has_faces INTEGER DEFAULT 0);
             CREATE TABLE persons(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT,thumbnail BLOB,cover_face_id INTEGER,created_at INTEGER,is_manual INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE faces(id INTEGER PRIMARY KEY AUTOINCREMENT,file_id INTEGER REFERENCES afiles(id),person_id INTEGER REFERENCES persons(id) ON DELETE SET NULL,embedding BLOB,bbox TEXT);
             INSERT INTO persons(id,name,is_manual) VALUES(1,'Ally',1),(2,'Steve',1),(3,'Person 3',0);
-            INSERT INTO afiles VALUES(1,'reference.jpg'),(2,'candidate.jpg'),(3,'other.jpg'),(4,'two-faces.jpg');").unwrap();
+            INSERT INTO afiles(id,name) VALUES(1,'reference.jpg'),(2,'candidate.jpg'),(3,'other.jpg'),(4,'two-faces.jpg');").unwrap();
         crate::t_migration::migrate_face_review(&conn).unwrap();
+        crate::t_migration::migrate_people_state(&conn).unwrap();
         for (id, file, person, confirmed, embedding) in [
             (1, 1, Some(1), true, [1.0_f32, 0.0]),
             (2, 2, Some(3), false, [0.99, 0.01]),
@@ -661,6 +693,7 @@ mod tests {
             offset: 0,
             limit: 36,
             max_distance: Some(0.65),
+            not_faces: false,
         }
     }
     fn correction(id: i64, old: Option<i64>, action: &str, person: Option<i64>) -> FaceEdit {
@@ -691,6 +724,26 @@ mod tests {
             3
         );
         assert!(rejections(&conn).unwrap()[&2].contains(&1));
+    }
+
+    #[test]
+    fn ignored_and_rejected_regions_stay_out_of_suggestions_and_have_a_restoration_view() {
+        let mut conn=fixture();
+        crate::t_people_state::set_ignored(&mut conn,3,"Person 3",false,true).unwrap();
+        assert!(page(&conn,&request()).unwrap().faces.is_empty());
+        assert!(!targets(&conn,"").unwrap().iter().any(|p|p.id==3));
+        crate::t_people_state::set_ignored(&mut conn,3,"Person 3",true,false).unwrap();
+        assert_eq!(page(&conn,&request()).unwrap().faces.len(),1);
+        edit(&mut conn,&[correction(2,Some(3),"not_face",None)]).unwrap();
+        assert!(page(&conn,&request()).unwrap().faces.is_empty());
+        let mut rejected=request();rejected.suggestions=false;rejected.person_id=None;rejected.not_faces=true;
+        let result=page(&conn,&rejected).unwrap();
+        assert_eq!(result.faces.iter().map(|f|f.id).collect::<Vec<_>>(),vec![2]);
+        assert!(result.faces[0].is_not_face);
+        let mut restore=correction(2,Some(3),"restore_face",None);restore.revision=1;
+        edit(&mut conn,&[restore]).unwrap();
+        assert!(page(&conn,&rejected).unwrap().faces.is_empty());
+        assert_eq!(page(&conn,&request()).unwrap().faces.len(),1);
     }
     #[test]
     fn confirming_a_suggestion_moves_only_that_face_and_keeps_a_stable_reference() {

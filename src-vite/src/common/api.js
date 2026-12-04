@@ -583,19 +583,11 @@ export async function selectFolder(albumId, folderPath) {
 
 // fetch folder and build a FileNode
 export async function fetchFolder(path, isRecursive, sort = 0) {
+  const libraryId = libConfig._libraryId;
   try {
-    const folder = await invoke('fetch_folder', { path, isRecursive, sort });
+    const folder = await invoke('fetch_folder', { path, isRecursive, sort, libraryId });
+    if (libraryId !== libConfig._libraryId) return null;
     if(folder) {
-      // get root folder status
-      folder.is_favorite = await getFolderFavorite(folder.path);
-      folder.is_excluded_from_search = await getFolderSearchExcluded(folder.path);
-      // get folder children's favorite status
-      for (let i = 0; i < folder.children.length; i++) {
-        const child = folder.children[i];
-        child.is_favorite = await getFolderFavorite(child.path);
-        child.is_excluded_from_search = await getFolderSearchExcluded(child.path);
-      }
-      console.log('fetchFolder:', folder);
       return folder;
     };
   } catch (error) {
@@ -2246,6 +2238,11 @@ export async function undoPersonMerge(libraryId, mergeId) {
 }
 
 // delete a person (faces will have person_id set to null)
+export async function setPersonIgnored(libraryId, person, ignored) {
+  return invoke('set_person_ignored', { libraryId, personId: person.id,
+    expectedName: person.name || '', expectedIgnored: !!person.is_ignored, ignored });
+}
+
 export async function deletePerson(personId) {
   try {
     const result = await invoke('delete_person', { personId });

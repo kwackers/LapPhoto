@@ -1,6 +1,6 @@
 <template>
   <ModalDialog class="w-[920px] h-[min(700px,90dvh)]" :title="title" :hideClose="saving" @cancel="close">
-    <p class="mb-3 text-sm">{{ suggestions ? $t('face_review.suggestions_hint', { person: person?.name }) : $t('face_review.faces_hint') }}</p>
+    <p class="mb-3 text-sm">{{ notFaces ? $t('people_control.not_faces_hint') : suggestions ? $t('face_review.suggestions_hint', { person: person?.name }) : $t('face_review.faces_hint') }}</p>
     <label v-if="suggestions" class="mb-3 flex items-center gap-2 text-sm">
       <input v-model="tentative" type="checkbox" class="checkbox checkbox-sm" :disabled="saving" />{{ $t('face_review.tentative') }}
     </label>
@@ -29,10 +29,14 @@
         </div>
         <div class="flex flex-wrap gap-2 mt-auto">
           <button v-if="suggestions" class="t-button-primary" :disabled="saving" @click="decide([face], 'confirm', person)">{{ $t('face_review.yes') }}</button>
-          <button v-else-if="face.person_id && !face.confirmed" class="t-button-primary" :disabled="saving"
+          <button v-else-if="!notFaces && face.person_id && !face.confirmed" class="t-button-primary" :disabled="saving"
             @click="decide([face], 'confirm', { id: face.person_id, name: face.person_name })">{{ $t('face_review.confirm') }}</button>
           <button v-if="suggestions" class="t-button-default" :disabled="saving" @click="decide([face], 'reject', person)">{{ $t('face_review.no') }}</button>
-          <button class="t-button-default" :disabled="saving" @click="editing = face">{{ $t('face_review.correct') }}</button>
+          <button v-if="notFaces" class="t-button-default" :disabled="saving" @click="decide([face], 'restore_face')">{{ $t('people_control.restore_face') }}</button>
+          <template v-else>
+            <button class="t-button-default" :disabled="saving" @click="editing = face">{{ $t('face_review.correct') }}</button>
+            <button class="t-button-default" :disabled="saving" @click="decide([face], 'not_face')">{{ $t('people_control.not_face') }}</button>
+          </template>
         </div>
       </article>
     </div>
@@ -63,12 +67,12 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import MessageBox from '@/components/MessageBox.vue';
 import AssignFaceDialog from '@/components/AssignFaceDialog.vue';
 import FacePhotoDialog from '@/components/FacePhotoDialog.vue';
-const props = defineProps<{ person?: { id: number; name: string }; fileId?: number; suggestions?: boolean }>();
+const props = defineProps<{ person?: { id: number; name: string }; fileId?: number; suggestions?: boolean; notFaces?: boolean }>();
 const emit = defineEmits(['close', 'changed']);
 const { t } = useI18n();
 const ui = useUIStore();
 const libraryId = libConfig._libraryId;
-const title = computed(() => props.suggestions ? t('face_review.suggestions_title', { person: props.person?.name })
+const title = computed(() => props.notFaces ? t('people_control.review_not_faces') : props.suggestions ? t('face_review.suggestions_title', { person: props.person?.name })
   : props.person ? t('face_review.person_title', { person: props.person.name }) : t('face_review.file_title'));
 const PAGE_SIZE = 36;
 const faces = ref<ReviewFace[]>([]);
@@ -94,7 +98,7 @@ async function load() {
     const thresholds = config.faceClusterThresholds || [0.35, 0.45, 0.55, 0.65];
     const distance = Number(thresholds[config.settings.face?.clusterThresholdIndex ?? 2] ?? 0.55);
     const result = await getFaceReview(libraryId, { personId: props.person?.id ?? null, fileId: props.fileId ?? null,
-      suggestions: !!props.suggestions, offset: offset.value, limit: PAGE_SIZE,
+      suggestions: !!props.suggestions, notFaces: !!props.notFaces, offset: offset.value, limit: PAGE_SIZE,
       maxDistance: tentative.value ? 0.8 : Math.min(0.75, distance + 0.1) });
     if (!current() || seq !== request) return;
     total.value = result.total; hasMore.value = result.has_more;

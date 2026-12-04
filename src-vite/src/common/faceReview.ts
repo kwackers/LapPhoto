@@ -7,6 +7,7 @@ export interface ReviewFace {
   confirmed: boolean;
   revision: number;
   similarity: number | null;
+  is_not_face: boolean;
 }
 export function faceEdit(face: ReviewFace, action: string, person?: { id: number; name?: string | null }, newName?: string) {
   return {

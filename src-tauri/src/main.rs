@@ -20,6 +20,7 @@ mod t_ai_png;
 mod t_batch_rename;
 mod t_cluster;
 mod t_person_groups;
+mod t_people_state;
 mod t_face_review;
 mod t_person_merge_history;
 mod t_cmds;
@@ -437,6 +438,7 @@ async fn main() {
             t_cmds::get_latest_person_merge,
             t_cmds::undo_person_merge,
             t_cmds::delete_person,
+            t_cmds::set_person_ignored,
             t_cmds::get_faces_for_file,
             t_af_area::get_af_areas,
             t_cmds::get_person_thumbnail,

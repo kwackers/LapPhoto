@@ -219,6 +219,11 @@ fn get_migrations() -> Vec<Migration> {
             description: "Support nested folder inclusion and exclusion rules",
             sql: "",
         },
+        Migration {
+            version: 31,
+            description: "Remember named people, ignored identities and rejected face regions",
+            sql: "",
+        },
     ]
 }
 
@@ -293,6 +298,31 @@ fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool
     }
 
     Ok(false)
+}
+
+pub(crate) fn migrate_people_state(conn: &Connection) -> Result<(), String> {
+    let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+    if table_has_column(&tx,"persons","id")? {
+        if !table_has_column(&tx,"persons","is_named")? {
+            tx.execute("ALTER TABLE persons ADD COLUMN is_named INTEGER NOT NULL DEFAULT 0",[]).map_err(|e|e.to_string())?;
+            let legacy={
+                let mut stmt=tx.prepare("SELECT id,name,is_manual FROM persons").map_err(|e|e.to_string())?;
+                let rows=stmt.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,bool>(2)?)))
+                    .map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+                rows
+            };
+            for (id,name,manual) in legacy {
+                tx.execute("UPDATE persons SET is_named=?1 WHERE id=?2",rusqlite::params![crate::t_people_state::legacy_named(name.as_deref(),manual),id]).map_err(|e|e.to_string())?;
+            }
+        }
+        if !table_has_column(&tx,"persons","is_ignored")? {
+            tx.execute("ALTER TABLE persons ADD COLUMN is_ignored INTEGER NOT NULL DEFAULT 0",[]).map_err(|e|e.to_string())?;
+        }
+    }
+    if table_has_column(&tx,"faces","id")? && !table_has_column(&tx,"faces","is_not_face")? {
+        tx.execute("ALTER TABLE faces ADD COLUMN is_not_face INTEGER NOT NULL DEFAULT 0",[]).map_err(|e|e.to_string())?;
+    }
+    tx.commit().map_err(|e|e.to_string())
 }
 
 pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
@@ -621,6 +651,8 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                     SELECT CAST(json_extract(payload,'$.source.id') AS INTEGER),target_id,id
                     FROM person_merge_history WHERE undone=0 AND json_valid(payload) ORDER BY id;")
                     .map_err(|e|e.to_string())?;
+            } else if migration.version == 31 {
+                migrate_people_state(conn)?;
             } else if migration.version == 30 {
                 // Some migration fixtures contain only a subset of the catalogue.
                 // Real catalogues always have albums, created by the base schema.
@@ -824,11 +856,11 @@ mod album_filter_migration_tests {
         assert!(!has_exclusion_index(&conn));
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 30);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 31);
         // Running again changes nothing.
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 30);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 31);
     }
 
     #[test]
@@ -890,7 +922,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=17;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(),30);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(),31);
     }
 
     #[test]
@@ -919,7 +951,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=18;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 30);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 31);
     }
 
     #[test]
@@ -934,7 +966,7 @@ mod album_filter_migration_tests {
         conn.execute_batch("UPDATE afiles SET e_title='Existing'; PRAGMA user_version=21;").unwrap();
         check_and_migrate(&conn).unwrap();
         assert_eq!(conn.query_row("SELECT e_title FROM afiles", [], |r| r.get::<_,String>(0)).unwrap(), "Existing");
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 30);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 31);
     }
 }
 

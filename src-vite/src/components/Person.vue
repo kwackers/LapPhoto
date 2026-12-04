@@ -51,6 +51,13 @@
     </div>
 
     <div class="mx-1 mb-2 px-1 shrink-0">
+      <select v-model="personFilter" class="select select-sm w-full mb-2" :disabled="isIndexing || peopleSaving"
+        :aria-label="$t('people_control.filter')">
+        <option value="all">{{ $t('people_control.all') }}</option>
+        <option value="named">{{ $t('people_control.named') }}</option>
+        <option value="unknown">{{ $t('people_control.unknown') }}</option>
+        <option value="ignored">{{ $t('people_control.ignored') }}</option>
+      </select>
       <div
         :class="[
           'h-8 flex items-center rounded-box transition-colors bg-base-100/40',
@@ -152,7 +159,7 @@
     </div>
 
     <!-- No Persons Found Message -->
-    <div v-else-if="!isIndexing && incompleteCount > 0" class="mt-2 px-2 flex flex-col items-center justify-center text-base-content/30">
+    <div v-else-if="!isIndexing && incompleteCount > 0 && personFilter === 'all'" class="mt-2 px-2 flex flex-col items-center justify-center text-base-content/30">
       <span class="text-sm text-center">{{ $t('face_index.incomplete', { count: incompleteCount.toLocaleString() }) }}</span>
       <button class="btn btn-primary btn-sm mt-4 rounded-box" @click="clickIndexFaces">
         <IconUpdate class="w-4 h-4" />
@@ -166,24 +173,17 @@
 
   </div>
 
-  <FaceReviewDialog v-if="faceReview" :person="faceReview.person" :suggestions="faceReview.suggestions"
+  <FaceReviewDialog v-if="faceReview" :person="faceReview.person" :suggestions="faceReview.suggestions" :notFaces="faceReview.notFaces"
     @close="faceReview = null" @changed="loadPersons(true, true)" />
   <MessageBox v-if="undoMerge && lastMerge" :title="$t('face_review.undo_title')"
     :message="$t('face_review.undo_message', { source: lastMerge.source_name, target: lastMerge.target_name }) + (lastMerge.blocked_reason ? '\n\n' + lastMerge.blocked_reason : '')"
     :OkText="$t('face_review.undo')" :cancelText="$t('msgbox.cancel')" :focusCancel="true"
     :isLoading="undoSaving" :okDisabled="!lastMerge.can_undo" @ok="confirmUndoMerge" @cancel="undoMerge = false" />
 
-  <!-- Delete person confirmation -->
-  <MessageBox
-    v-if="showDeletePersonMsgbox"
-    :title="$t('msgbox.delete_person.title')"
-    :message="`${$t('msgbox.delete_person.content', { person: getPersonDisplayName(selectedPerson) })}`"
-    :OkText="$t('msgbox.delete_person.ok')"
-    :cancelText="$t('msgbox.cancel')"
-    :warningOk="true"
-    @ok="clickDeletePerson"
-    @cancel="showDeletePersonMsgbox = false"
-  />
+  <MessageBox v-if="ignorePerson" :title="$t('people_control.ignore')"
+    :message="$t('people_control.ignore_message', { person: getPersonDisplayName(ignorePerson) })"
+    :OkText="$t('people_control.ignore')" :cancelText="$t('msgbox.cancel')" :isLoading="peopleSaving"
+    @ok="changeIgnored(ignorePerson, true)" @cancel="ignorePerson = null" />
 
   <MessageBox
     v-if="renameState.pending"
@@ -247,7 +247,7 @@ import { listen } from '@tauri-apps/api/event';
 import FaceReviewDialog from '@/components/FaceReviewDialog.vue';
 import { useI18n } from 'vue-i18n';
 import { config, libConfig } from '@/common/config';
-import { getPersonsPage, renamePerson, mergePersons, getLatestPersonMerge, undoPersonMerge, deletePerson, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats } from '@/common/api';
+import { getPersonsPage, renamePerson, mergePersons, getLatestPersonMerge, undoPersonMerge, setPersonIgnored, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats } from '@/common/api';
 import { createPersonRename, type PersonRenameState } from '@/common/personRename';
 import { useLibraryChangeRefresh } from '@/composables/useLibraryChangeRefresh';
 import { useToast } from '@/common/toast';
@@ -285,7 +285,13 @@ const allPersons = ref<any[]>([]);
 const selectedPerson = ref<any>(null);
 const isRenamingPerson = ref(false);
 const originalPersonName = ref('');
-const faceReview = ref<{ person: { id: number; name: string }; suggestions: boolean } | null>(null);
+const faceReview = ref<{ person?: { id: number; name: string }; suggestions: boolean; notFaces?: boolean } | null>(null);
+const ignorePerson = ref<any>(null);
+const peopleSaving = ref(false);
+const personFilter = computed({
+  get: () => config.settings.personFilter || 'all',
+  set: value => { config.settings.personFilter = value; },
+});
 const lastMerge = ref<any>(null);
 const undoMerge = ref(false);
 const undoSaving = ref(false);
@@ -373,6 +379,8 @@ const clusterProgressText = computed(() => {
 });
 
 const personPanelMenuItems = computed(() => [
+  { label: t('people_control.review_not_faces'), icon: IconPerson, disabled: isIndexing.value || peopleSaving.value,
+    action: () => { faceReview.value = { suggestions: false, notFaces: true }; } },
   { label: t('face_review.undo_merge'), icon: IconUpdate, disabled: !lastMerge.value || isIndexing.value || undoSaving.value,
     action: () => { undoMerge.value = true; } },
   { label: '-', action: null },
@@ -392,7 +400,6 @@ const personPanelMenuItems = computed(() => [
 ]);
 
 // message boxes
-const showDeletePersonMsgbox = ref(false);
 const showResetFacesMsgbox = ref(false);
 
 // more menuitems
@@ -402,14 +409,14 @@ const getMoreMenuItems = () => [
     action: () => { if (selectedPerson.value) faceReview.value = { person: { ...selectedPerson.value }, suggestions: false }; },
   },
   {
-    label: t('face_review.review_suggestions'), icon: IconPerson, disabled: isIndexing.value || renameState.busy,
+    label: t('face_review.review_suggestions'), icon: IconPerson, disabled: isIndexing.value || renameState.busy || selectedPerson.value?.is_ignored,
     action: () => { if (selectedPerson.value) faceReview.value = { person: { ...selectedPerson.value }, suggestions: true }; },
   },
   { label: '-', action: null },
   {
     label: localeMsg.value.menu?.person?.rename || 'Rename',
     icon: IconRename,
-    disabled: renameState.busy || !!renameState.pending || isIndexing.value,
+    disabled: renameState.busy || !!renameState.pending || isIndexing.value || selectedPerson.value?.is_ignored,
     action: () => {
       isRenamingPerson.value = true;
       originalPersonName.value = selectedPerson.value?.name || '';
@@ -422,10 +429,13 @@ const getMoreMenuItems = () => [
   },
   { label: "-", action: null },
   {
-    label: localeMsg.value.menu?.person?.delete || 'Delete',
+    label: selectedPerson.value?.is_ignored ? t('people_control.restore') : t('people_control.ignore'),
     icon: IconTrash,
+    disabled: isIndexing.value || peopleSaving.value || renameState.busy,
     action: () => {
-      showDeletePersonMsgbox.value = true;
+      if (!selectedPerson.value) return;
+      if (selectedPerson.value.is_ignored) void changeIgnored({ ...selectedPerson.value }, false);
+      else ignorePerson.value = { ...selectedPerson.value };
     },
   },
 ];
@@ -475,6 +485,8 @@ onMounted(async () => {
 watch(() => config.settings.personSort, () => {
   loadPersons();
 });
+watch(personFilter, () => { cancelRenamePerson(); void loadPersons(true, true); });
+watch(() => libConfig._libraryId, () => { ignorePerson.value = null; faceReview.value = null; });
 
 watch(personSearch, () => {
   if (personSearchTimer) clearTimeout(personSearchTimer);
@@ -520,6 +532,7 @@ async function loadPersons(reset = true, validateSelectedPerson = false) {
       offset: reset ? 0 : allPersons.value.length,
       limit: PERSON_PAGE_SIZE,
       search,
+      filter: personFilter.value,
       refreshSummary: validateSelectedPerson
         ? { selectedPersonId: libConfig.person?.id ?? null }
         : null,
@@ -593,33 +606,19 @@ function cancelRenamePerson() {
   isRenamingPerson.value = false;
 }
 
-async function clickDeletePerson() {
-  if (selectedPerson.value) {
-    showDeletePersonMsgbox.value = false;
-    const result = await deletePerson(selectedPerson.value.id);
-    if (result) {
-      const index = allPersons.value.findIndex(p => p.id === selectedPerson.value.id);
-      allPersons.value = allPersons.value.filter(p => p.id !== selectedPerson.value.id);
-      allPersonCount.value = Math.max(0, allPersonCount.value - 1);
-      if (index > 0) {
-        selectPerson(allPersons.value[index - 1]);
-      } else if (index === 0) {
-        if (allPersons.value.length > 0) {
-          selectPerson(allPersons.value[0]);
-        } else {
-          selectedPerson.value = null;
-          if (libConfig.person) {
-            libConfig.person.id = null;
-          }
-        }
-      } else {
-        selectedPerson.value = null;
-        if (libConfig.person) {
-          libConfig.person.id = null;
-        }
-      }
-    }
-  }
+async function changeIgnored(person: any, ignored: boolean) {
+  if (peopleSaving.value || !person) return;
+  const libraryId = libConfig._libraryId;
+  peopleSaving.value = true;
+  try {
+    await setPersonIgnored(libraryId, person, ignored);
+    if (!isPersonMounted || libraryId !== libConfig._libraryId) return;
+    ignorePerson.value = null;
+    await loadPersons(true, true);
+    emit('editDataChanged');
+  } catch (error) {
+    if (isPersonMounted && libraryId === libConfig._libraryId) toast.error(String(error));
+  } finally { peopleSaving.value = false; }
 }
 
 // Called from title bar context menu

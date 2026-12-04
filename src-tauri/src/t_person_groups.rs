@@ -17,8 +17,8 @@ fn name_key(name: &str) -> String {
 
 pub(crate) fn person(conn: &Connection, id: i64) -> Result<Person, String> {
     conn.query_row(
-        "SELECT p.id, p.name, COUNT(DISTINCT f.file_id), p.thumbnail
-         FROM persons p LEFT JOIN faces f ON f.person_id=p.id WHERE p.id=?1 GROUP BY p.id",
+        "SELECT p.id, p.name, COUNT(DISTINCT f.file_id), p.thumbnail, p.is_named, p.is_ignored
+         FROM persons p LEFT JOIN faces f ON f.person_id=p.id AND f.is_not_face=0 WHERE p.id=?1 GROUP BY p.id",
         [id],
         |row| {
             let thumbnail: Option<Vec<u8>> = row.get(3)?;
@@ -27,6 +27,8 @@ pub(crate) fn person(conn: &Connection, id: i64) -> Result<Person, String> {
                 name: row.get(1)?,
                 count: Some(row.get(2)?),
                 thumbnail: thumbnail.map(|bytes| general_purpose::STANDARD.encode(bytes)),
+                is_named: row.get(4)?,
+                is_ignored: row.get(5)?,
             })
         },
     )
@@ -47,6 +49,7 @@ pub fn rename(
     }
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let original = person(&tx, id)?;
+    if original.is_ignored { return Err("Restore this ignored person before renaming or merging.".into()); }
     if !allow_duplicate {
         // Search the whole library, including groups outside the current sidebar page/search.
         // Rust lowercase also handles names beyond SQLite's ASCII-only NOCASE collation.
@@ -73,7 +76,7 @@ pub fn rename(
         return Ok(RenameResult::Renamed { person: original });
     }
     tx.execute(
-        "UPDATE persons SET name=?1, is_manual=1 WHERE id=?2",
+        "UPDATE persons SET name=?1, is_manual=1, is_named=1 WHERE id=?2",
         params![name, id],
     )
     .map_err(|e| e.to_string())?;
@@ -96,7 +99,7 @@ pub fn merge(
 pub fn manual_assignments(conn: &Connection) -> Result<HashMap<i64, i64>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT f.id, p.id FROM faces f JOIN persons p ON p.id=f.person_id WHERE f.confirmed=1",
+            "SELECT f.id, p.id FROM faces f JOIN persons p ON p.id=f.person_id WHERE f.is_not_face=0 AND (f.confirmed=1 OR p.is_ignored=1)",
         )
         .map_err(|e| e.to_string())?;
     let result = stmt
@@ -114,7 +117,7 @@ pub fn save_clusters(
     clusters: &[(Option<i64>, Vec<i64>)],
 ) -> Result<(), String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    tx.execute("UPDATE faces SET person_id=NULL WHERE confirmed=0", [])
+    tx.execute("UPDATE faces SET person_id=NULL WHERE confirmed=0 AND is_not_face=0 AND (person_id IS NULL OR person_id NOT IN (SELECT id FROM persons WHERE is_ignored=1))", [])
         .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM persons WHERE is_manual=0", [])
         .map_err(|e| e.to_string())?;
@@ -178,6 +181,7 @@ mod tests {
             INSERT INTO faces(id,file_id,person_id) VALUES(1,10,1),(2,11,1),(3,11,2),(4,12,3);") .unwrap();
         crate::t_migration::migrate_face_review(&conn).unwrap();
         crate::t_migration::migrate_person_merge_history(&conn).unwrap();
+        crate::t_migration::migrate_people_state(&conn).unwrap();
         conn
     }
     #[test]

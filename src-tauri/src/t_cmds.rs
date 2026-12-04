@@ -831,12 +831,15 @@ pub fn select_folder(
 
 /// fetch folder and build a FileNode
 #[tauri::command]
-pub fn fetch_folder(
-    path: &str,
+pub async fn fetch_folder(
+    path: String,
     is_recursive: bool,
     sort: i64,
+    library_id: String,
 ) -> Result<t_utils::FileNode, String> {
-    t_utils::FileNode::build_nodes(path, is_recursive, sort)
+    tauri::async_runtime::spawn_blocking(move || with_current_library(&library_id, || {
+        t_utils::FileNode::build_nodes(&path, is_recursive, sort)
+    })).await.map_err(|e|format!("Failed to fetch folder: {e}"))?
 }
 
 /// count all files in a folder (include all sub-folders)
@@ -4978,6 +4981,20 @@ pub fn merge_persons(
 #[tauri::command]
 pub fn delete_person(person_id: i64) -> Result<usize, String> {
     Person::delete(person_id).map_err(|e| format!("Error while deleting person: {}", e))
+}
+
+#[tauri::command]
+pub fn set_person_ignored(app_handle:tauri::AppHandle, library_id:String, person_id:i64,
+    expected_name:String, expected_ignored:bool, ignored:bool,
+    status_state:State<t_face::FaceIndexingStatus>) -> Result<(),String> {
+    with_current_library(&library_id,||{
+        let running=status_state.0.lock().map_err(|e|e.to_string())?;
+        if *running { return Err("Wait for face indexing to finish before changing people.".into()); }
+        let mut conn=t_sqlite::open_conn()?;
+        let files=crate::t_people_state::set_ignored(&mut conn,person_id,&expected_name,expected_ignored,ignored)?;
+        let _=app_handle.emit("faces-changed",serde_json::json!({"library_id":library_id,"file_ids":files}));
+        Ok(())
+    })
 }
 
 #[tauri::command]

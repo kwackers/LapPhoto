@@ -1,4 +1,18 @@
 {
+  "people_control": {
+    "filter": "People filter",
+    "all": "All people",
+    "named": "Named people",
+    "unknown": "Unknown people",
+    "ignored": "Ignored people",
+    "ignore": "Ignore person",
+    "restore": "Restore person",
+    "ignore_message": "Ignore '{person}'? This group and future matching appearances will be kept under Ignored people and left out of match suggestions. You can restore it at any time. Your photos stay where they are.",
+    "not_face": "Not a face",
+    "restore_face": "Restore face",
+    "review_not_faces": "Review rejected face regions",
+    "not_faces_hint": "These regions were marked as not a face. They stay out of recognition and matching suggestions. Restore a region here if it was rejected by mistake."
+  },
   "sidebar": {
     "library": "Library",
     "album": "Albums",
@@ -845,7 +859,7 @@
     },
     "reset_faces": {
       "title": "Reset index",
-      "content": "Reset all face data, including names, confirmed matches, rejected suggestions and merge undo history? Your photos will be kept. This cannot be undone.",
+      "content": "Reset all face data, including names, ignored people, rejected face regions, confirmed matches, rejected suggestions and merge undo history? Your photos will be kept. This cannot be undone.",
       "ok": "Reset"
     },
     "clear_search_history": {

@@ -902,6 +902,21 @@ impl FolderSubfolderState {
 }
 
 impl AFolder {
+    /// Read tree decorations in bounded batches rather than making two IPC calls per folder.
+    pub fn get_flags_many(paths: &[String]) -> Result<HashMap<String, (bool, bool)>, String> {
+        let conn=open_conn()?;
+        let mut flags=HashMap::new();
+        for chunk in paths.chunks(500) {
+            let placeholders=vec!["?";chunk.len()].join(",");
+            let query=format!("SELECT path,COALESCE(is_favorite,0),COALESCE(is_excluded_from_search,0) FROM afolders WHERE path IN ({placeholders})");
+            let mut stmt=conn.prepare(&query).map_err(|e|e.to_string())?;
+            for row in stmt.query_map(rusqlite::params_from_iter(chunk.iter()),|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?,r.get::<_,bool>(2)?))).map_err(|e|e.to_string())? {
+                let (path,favorite,excluded)=row.map_err(|e|e.to_string())?;
+                flags.insert(path,(favorite,excluded));
+            }
+        }
+        Ok(flags)
+    }
     pub fn migrate_path_by_inode(
         album_id: i64,
         path: &str,
@@ -5767,7 +5782,7 @@ impl AFile {
 
         if params.person_id > 0 {
             joins.push("INNER JOIN faces f ON a.id = f.file_id");
-            conditions.push("f.person_id IN (WITH RECURSIVE linked(id) AS (SELECT ? UNION SELECT m.target_id FROM person_merge_aliases m JOIN linked l ON m.source_id=l.id) SELECT id FROM linked)".to_string());
+            conditions.push("f.is_not_face=0 AND f.person_id IN (WITH RECURSIVE linked(id) AS (SELECT ? UNION SELECT m.target_id FROM person_merge_aliases m JOIN linked l ON m.source_id=l.id) SELECT id FROM linked)".to_string());
             sql_params.push(Box::new(params.person_id));
         }
 
@@ -6810,19 +6825,19 @@ impl AFile {
             }
             "person" => {
                 if operator == "empty" {
-                    return Ok("NOT EXISTS (SELECT 1 FROM faces f2 WHERE f2.file_id = a.id AND f2.person_id IS NOT NULL)".to_string());
+                    return Ok("NOT EXISTS (SELECT 1 FROM faces f2 WHERE f2.file_id = a.id AND f2.is_not_face=0 AND f2.person_id IS NOT NULL)".to_string());
                 }
                 if operator == "not_empty" {
-                    return Ok("EXISTS (SELECT 1 FROM faces f2 WHERE f2.file_id = a.id AND f2.person_id IS NOT NULL)".to_string());
+                    return Ok("EXISTS (SELECT 1 FROM faces f2 WHERE f2.file_id = a.id AND f2.is_not_face=0 AND f2.person_id IS NOT NULL)".to_string());
                 }
                 let id =
                     Self::smart_rule_i64(value).ok_or_else(|| "Person id required".to_string())?;
                 if matches!(operator, "has" | "is" | "eq") {
                     sql_params.push(Box::new(id));
-                    Ok("EXISTS (WITH RECURSIVE linked(id) AS (SELECT ? UNION SELECT m.target_id FROM person_merge_aliases m JOIN linked l ON m.source_id=l.id) SELECT 1 FROM faces f2 WHERE f2.file_id=a.id AND f2.person_id IN (SELECT id FROM linked))".to_string())
+                    Ok("EXISTS (WITH RECURSIVE linked(id) AS (SELECT ? UNION SELECT m.target_id FROM person_merge_aliases m JOIN linked l ON m.source_id=l.id) SELECT 1 FROM faces f2 WHERE f2.file_id=a.id AND f2.is_not_face=0 AND f2.person_id IN (SELECT id FROM linked))".to_string())
                 } else if matches!(operator, "not_has" | "is_not" | "neq") {
                     sql_params.push(Box::new(id));
-                    Ok("NOT EXISTS (WITH RECURSIVE linked(id) AS (SELECT ? UNION SELECT m.target_id FROM person_merge_aliases m JOIN linked l ON m.source_id=l.id) SELECT 1 FROM faces f2 WHERE f2.file_id=a.id AND f2.person_id IN (SELECT id FROM linked))".to_string())
+                    Ok("NOT EXISTS (WITH RECURSIVE linked(id) AS (SELECT ? UNION SELECT m.target_id FROM person_merge_aliases m JOIN linked l ON m.source_id=l.id) SELECT 1 FROM faces f2 WHERE f2.file_id=a.id AND f2.is_not_face=0 AND f2.person_id IN (SELECT id FROM linked))".to_string())
                 } else {
                     Err(format!("Unsupported person operator: {}", operator))
                 }
@@ -9445,6 +9460,10 @@ pub struct Person {
     pub name: Option<String>,
     pub count: Option<i64>,
     pub thumbnail: Option<String>, // Base64 encoded face thumbnail
+    #[serde(default)]
+    pub is_named: bool,
+    #[serde(default)]
+    pub is_ignored: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -9464,6 +9483,7 @@ pub struct PersonPageRequest {
     pub offset: usize,
     pub limit: usize,
     pub search: String,
+    pub filter: Option<String>,
     pub refresh_summary: Option<PersonPageRefreshSummary>,
 }
 
@@ -9482,9 +9502,10 @@ impl Person {
 
         // Single query with JOIN for count, directly fetch pre-stored thumbnail
         let query = "
-            SELECT p.id, p.name, COUNT(f.id) as count, p.thumbnail
+            SELECT p.id, p.name, COUNT(f.id) as count, p.thumbnail, p.is_named, p.is_ignored
             FROM persons p
-            LEFT JOIN faces f ON f.person_id = p.id
+            LEFT JOIN faces f ON f.person_id = p.id AND f.is_not_face=0
+            WHERE p.is_ignored=0
             GROUP BY p.id
             ORDER BY {order_clause}
         ";
@@ -9508,6 +9529,8 @@ impl Person {
                     name: row.get(1)?,
                     count: row.get(2)?,
                     thumbnail,
+                    is_named: row.get(4)?,
+                    is_ignored: row.get(5)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -9563,6 +9586,11 @@ impl Person {
 
     pub fn get_page(request: &PersonPageRequest) -> Result<PersonPage, String> {
         let conn = open_conn()?;
+        Self::get_page_with_conn(&conn,request)
+    }
+
+    pub(crate) fn get_page_with_conn(conn:&Connection, request:&PersonPageRequest) -> Result<PersonPage,String> {
+        let people_filter=crate::t_people_state::person_filter(request.filter.as_deref().unwrap_or("all"))?;
         let limit = request.limit.clamp(1, 100);
         let search = request.search.trim();
         let search_pattern = format!(
@@ -9579,13 +9607,13 @@ impl Person {
             AFile::live_photo_companion_exclusion_condition(),
         );
         let visible_person_condition = format!(
-            "EXISTS (SELECT 1 FROM faces f JOIN afiles a ON a.id = f.file_id JOIN afolders b ON b.id = a.folder_id WHERE f.person_id = p.id{})",
+            "EXISTS (SELECT 1 FROM faces f JOIN afiles a ON a.id = f.file_id JOIN afolders b ON b.id = a.folder_id WHERE f.person_id = p.id AND f.is_not_face=0{})",
             visible_file_conditions,
         );
         let total: i64 = conn
             .query_row(
                 &format!(
-                    "SELECT COUNT(*) FROM persons p WHERE (?1 = '' OR COALESCE(p.name, '') LIKE ?2 ESCAPE '\\' COLLATE NOCASE) AND {visible_person_condition}"
+                    "SELECT COUNT(*) FROM persons p WHERE ({people_filter}) AND (?1 = '' OR COALESCE(p.name, '') LIKE ?2 ESCAPE '\\' COLLATE NOCASE) AND {visible_person_condition}"
                 ),
                 params![search, search_pattern],
                 |row| row.get(0),
@@ -9597,7 +9625,7 @@ impl Person {
             } else {
                 Some(
                     conn.query_row(
-                        &format!("SELECT COUNT(*) FROM persons p WHERE {visible_person_condition}"),
+                        &format!("SELECT COUNT(*) FROM persons p WHERE ({people_filter}) AND {visible_person_condition}"),
                         [],
                         |row| row.get::<_, i64>(0),
                     )
@@ -9612,7 +9640,7 @@ impl Person {
             .map(|person_id| {
                 conn.query_row(
                     &format!(
-                        "SELECT EXISTS(SELECT 1 FROM persons p WHERE p.id = ?1 AND {visible_person_condition})"
+                        "SELECT EXISTS(SELECT 1 FROM persons p WHERE p.id = ?1 AND ({people_filter}) AND {visible_person_condition})"
                     ),
                     params![person_id],
                     |row| row.get::<_, i64>(0),
@@ -9630,12 +9658,12 @@ impl Person {
             _ => name_asc,
         };
         let query = format!(
-            "SELECT p.id, p.name, COUNT(DISTINCT a.id) as count, p.thumbnail
+            "SELECT p.id, p.name, COUNT(DISTINCT a.id) as count, p.thumbnail, p.is_named, p.is_ignored
              FROM persons p
              JOIN faces f ON f.person_id = p.id
              JOIN afiles a ON a.id = f.file_id
              JOIN afolders b ON b.id = a.folder_id
-             WHERE (?1 = '' OR COALESCE(p.name, '') LIKE ?2 ESCAPE '\\' COLLATE NOCASE){}
+             WHERE ({people_filter}) AND f.is_not_face=0 AND (?1 = '' OR COALESCE(p.name, '') LIKE ?2 ESCAPE '\\' COLLATE NOCASE){}
              GROUP BY p.id
              ORDER BY {order_clause}
              LIMIT ?3 OFFSET ?4",
@@ -9652,6 +9680,8 @@ impl Person {
                     thumbnail: thumb_data
                         .as_ref()
                         .map(|data| general_purpose::STANDARD.encode(data)),
+                    is_named: row.get(4)?,
+                    is_ignored: row.get(5)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -9683,7 +9713,7 @@ impl Person {
         // 1. Determine which face to use
         let get_best_face = || -> Result<i64, rusqlite::Error> {
             conn.query_row(
-                "SELECT id FROM faces WHERE person_id = ?1 ORDER BY (json_extract(bbox, '$.width') * json_extract(bbox, '$.height')) DESC LIMIT 1",
+                "SELECT id FROM faces WHERE person_id = ?1 AND is_not_face=0 ORDER BY (json_extract(bbox, '$.width') * json_extract(bbox, '$.height')) DESC LIMIT 1",
                 params![person_id],
                 |row| row.get(0),
             )
@@ -9693,7 +9723,7 @@ impl Person {
             // Validate that cover_face_id actually belongs to this person
             let is_valid: bool = conn
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM faces WHERE id = ?1 AND person_id = ?2)",
+                    "SELECT EXISTS(SELECT 1 FROM faces WHERE id = ?1 AND person_id = ?2 AND is_not_face=0)",
                     params![fid, person_id],
                     |row| row.get(0),
                 )
@@ -10050,7 +10080,7 @@ impl Face {
                 "SELECT f.id, f.file_id, f.bbox, f.embedding, f.person_id, f.created_at, p.name 
                  FROM faces f
                  LEFT JOIN persons p ON f.person_id = p.id
-                 WHERE f.file_id = ?1",
+                 WHERE f.file_id = ?1 AND f.is_not_face=0",
             )
             .map_err(|e| e.to_string())?;
 
@@ -10078,7 +10108,7 @@ impl Face {
     pub fn get_all_for_clustering() -> Result<Vec<(i64, i64, Option<Vec<u8>>)>, String> {
         let conn = open_conn()?;
         let mut stmt = conn
-            .prepare("SELECT id, file_id, embedding FROM faces WHERE confirmed=0 OR person_id IS NOT NULL")
+            .prepare("SELECT id, file_id, embedding FROM faces WHERE is_not_face=0 AND (confirmed=0 OR person_id IS NOT NULL)")
             .map_err(|e| e.to_string())?;
 
         let faces = stmt
@@ -11310,6 +11340,34 @@ mod tag_tree_query_tests {
 #[cfg(test)]
 mod album_filter_tests {
     use super::*;
+
+    #[test]
+    fn people_pages_filter_before_pagination_and_exclude_rejected_regions_and_excluded_folders() {
+        let conn=fixture();
+        conn.execute_batch("ALTER TABLE afolders ADD COLUMN is_excluded_from_search INTEGER DEFAULT 0;").unwrap();
+        crate::t_migration::migrate_person_groups(&conn).unwrap();
+        crate::t_migration::migrate_face_review(&conn).unwrap();
+        crate::t_migration::migrate_people_state(&conn).unwrap();
+        conn.execute_batch("INSERT INTO persons(id,name,is_manual,is_named,is_ignored) VALUES
+            (1,'Ally',1,1,0),(2,'Person 2',0,0,0),(3,'Person 3',1,0,1),(4,'Person 4',0,0,0);
+            INSERT INTO faces(id,file_id,person_id,is_not_face) VALUES
+            (1,2,1,0),(2,3,1,1),(3,7,2,0),(4,8,3,0),(5,6,4,0);").unwrap();
+        let mut request=PersonPageRequest{sort:3,offset:0,limit:1,search:String::new(),filter:None,
+            refresh_summary:Some(PersonPageRefreshSummary{selected_person_id:Some(3)})};
+        let page=Person::get_page_with_conn(&conn,&request).unwrap();
+        assert_eq!(page.total,2);assert!(page.has_more);assert_eq!(page.persons[0].id,1);
+        assert_eq!(page.persons[0].count,Some(1));assert_eq!(page.selected_person_visible,Some(false));
+        request.filter=Some("unknown".into());
+        let page=Person::get_page_with_conn(&conn,&request).unwrap();
+        assert_eq!(page.total,1);assert_eq!(page.persons[0].id,2);assert!(!page.has_more);
+        request.filter=Some("named".into());
+        assert_eq!(Person::get_page_with_conn(&conn,&request).unwrap().persons[0].id,1);
+        request.filter=Some("ignored".into());
+        assert_eq!(Person::get_page_with_conn(&conn,&request).unwrap().persons[0].id,3);
+        request.search="Person%".into();
+        let page=Person::get_page_with_conn(&conn,&request).unwrap();
+        assert_eq!(page.total,0);assert_eq!(page.visible_total,Some(1));
+    }
 
     #[test]
     fn browser_file_types_preserve_smart_album_masks() {

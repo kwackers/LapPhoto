@@ -1584,7 +1584,7 @@ const clickFinalSubFolder = async (albumIdVal: number, folderPathVal: string) =>
     const rootFolder = album.children?.[0];
     if (rootFolder) {
       await clickFolder(album.id, rootFolder);
-      scrollToFolder(rootFolder.id);
+      scrollToFolder(albumListRootRef.value, rootFolder.path);
     }
     return;
   }
@@ -1599,7 +1599,7 @@ const clickFinalSubFolder = async (albumIdVal: number, folderPathVal: string) =>
     const folder: Folder | null = await expandFinalFolder(album, folderPathVal);
     if (folder) {
       await clickFolder(album.id, folder);
-      scrollToFolder(folder.id);
+      scrollToFolder(albumListRootRef.value, folder.path);
     }
   }
 };

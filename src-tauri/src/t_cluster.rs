@@ -427,6 +427,7 @@ mod tests {
             .unwrap();
         }
         crate::t_migration::migrate_face_review(&conn).unwrap();
+        crate::t_migration::migrate_people_state(&conn).unwrap();
         t_sqlite::TEST_DB_PATH
             .with(|test_path| test_path.replace(Some(path.to_string_lossy().into_owned())));
         // Cancellation must not discard the existing group or change its assignments.

@@ -1,10 +1,20 @@
 # LapPhoto
 
-LapPhoto is Steve Ward's GPL-3.0-or-later fork of [julyx10/Lap](https://github.com/julyx10/lap). It preserves upstream credits and adds aligned ArcFace ResNet50 recognition, persistent people, face correction and suggestion review, undoable merges, and photo-context review with a selected-face highlight.
+LapPhoto is Steve Ward's GPL-3.0-or-later fork of [julyx10/Lap](https://github.com/julyx10/lap). It preserves upstream credits and adds aligned ArcFace ResNet50 recognition, persistent people, face correction and suggestion review, undoable merges, people filters and reversible ignore/rejection controls, and photo-context review with a selected-face highlight.
 
 This fork uses its own application identity (`io.github.kwackers.lapphoto`). Automatic updates are disabled; upstream source changes are reviewed and merged through Git. Windows is the platform tested locally. The upstream documentation and platform support claims below describe the original project unless otherwise stated.
 
 Downloaded AI weights, executable recovery packages and personal library backups are **not included in this public source repository**. InsightFace pretrained weights have separate non-commercial research restrictions; the GPL licence on this source does not grant additional rights to those models. See [third-party notices](THIRD_PARTY_NOTICES.txt) and [recovery and build notes](scripts/README.md).
+
+### Keep People focused on useful identities
+
+Use the People dropdown to switch between **All people**, **Named people**, **Unknown people** and **Ignored people**. Naming is tracked separately from confirming a match.
+
+Choose **Ignore person** from a group's menu to hide it from normal People views and match suggestions. Its identity and future matching appearances remain under **Ignored people**, where **Restore person** makes it visible again.
+
+For statues, paintings or other false detections, open **Review faces** (or **Review suggestions**) and choose **Not a face** on that individual region. Use the People panel menu's **Review rejected face regions** to inspect or restore it. These decisions survive normal indexing; the deliberate **Reset faces** command clears them along with other face data. Neither action removes photos.
+
+The folder-tree performance and scrolling changes adapt [upstream PR #618](https://github.com/julyx10/lap/pull/618), retaining this fork's nested selections and library guards.
 
 ### Add a large collection in stages
 

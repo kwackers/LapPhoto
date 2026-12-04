@@ -9,8 +9,8 @@
     @mousedown.capture="focusTreeRoot"
   >
     <li v-for="child in visibleChildren"
-      :key="child.id" 
-      :id="'folder-' + child.id" 
+      :key="child.path"
+      :data-folder-path="child.path"
       :class="{ 'pl-4': child.path !== rootPath }"
     >
       <div v-if="shouldRenderFolder(child)"

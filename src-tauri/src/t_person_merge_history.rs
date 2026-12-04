@@ -13,6 +13,8 @@ struct PersonBefore {
     thumbnail: Option<Vec<u8>>,
     created: Option<i64>,
     manual: bool,
+    #[serde(default)]
+    named: Option<bool>,
 }
 #[derive(Serialize, Deserialize)]
 struct FaceBefore {
@@ -48,7 +50,7 @@ pub struct MergeUndo {
 
 fn source(conn: &Connection, id: i64) -> Result<PersonBefore, String> {
     conn.query_row(
-        "SELECT id,name,cover_face_id,thumbnail,created_at,is_manual FROM persons WHERE id=?1",
+        "SELECT id,name,cover_face_id,thumbnail,created_at,is_manual,is_named FROM persons WHERE id=?1",
         [id],
         |r| {
             Ok(PersonBefore {
@@ -58,6 +60,7 @@ fn source(conn: &Connection, id: i64) -> Result<PersonBefore, String> {
                 thumbnail: r.get(3)?,
                 created: r.get(4)?,
                 manual: r.get(5)?,
+                named: Some(r.get(6)?),
             })
         },
     )
@@ -81,6 +84,9 @@ fn latest_row(conn: &Connection) -> Result<Option<(i64, i64, String, String, Sna
     .transpose()
 }
 fn validate(conn: &Connection, id: i64, target: i64, snapshot: &Snapshot) -> Result<(), String> {
+    if conn.query_row("SELECT is_ignored FROM persons WHERE id=?1",[target],|r|r.get::<_,bool>(0)).optional().map_err(|e|e.to_string())?.unwrap_or(false) {
+        return Err("Restore this ignored person before undoing a merge.".into());
+    }
     let exists = |person| {
         conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM persons WHERE id=?1)",
@@ -151,6 +157,8 @@ pub fn merge(
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let before = source(&tx, from)?;
     let target = source(&tx, to)?;
+    let ignored:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM persons WHERE id IN (?1,?2) AND is_ignored=1)",params![from,to],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if ignored { return Err("Restore ignored people before merging them.".into()); }
     if target.name.as_deref().unwrap_or("").trim().to_lowercase()
         != expected_name.trim().to_lowercase()
     {
@@ -259,7 +267,8 @@ pub fn undo(conn: &mut Connection, merge_id: i64) -> Result<Person, String> {
     }
     validate(&tx, id, target, &snapshot)?;
     let s = &snapshot.source;
-    tx.execute("INSERT INTO persons(id,name,cover_face_id,thumbnail,created_at,is_manual) VALUES(?1,?2,?3,?4,?5,?6)",params![s.id,s.name,s.cover,s.thumbnail,s.created,s.manual]).map_err(|e|e.to_string())?;
+    let named=s.named.unwrap_or_else(||crate::t_people_state::legacy_named(s.name.as_deref(),s.manual));
+    tx.execute("INSERT INTO persons(id,name,cover_face_id,thumbnail,created_at,is_manual,is_named) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![s.id,s.name,s.cover,s.thumbnail,s.created,s.manual,named]).map_err(|e|e.to_string())?;
     for face in &snapshot.faces {
         tx.execute("UPDATE faces SET person_id=?1,confirmed=?2,last_merge_id=?3,review_revision=review_revision+1 WHERE id=?4",params![face.person,face.confirmed,face.merge,face.id]).map_err(|e|e.to_string())?;
     }
@@ -317,6 +326,7 @@ mod tests {
             INSERT INTO faces VALUES(1,10,1),(2,11,1),(3,12,2),(4,13,3),(5,14,NULL),(6,15,NULL);").unwrap();
         crate::t_migration::migrate_face_review(&conn).unwrap();
         crate::t_migration::migrate_person_merge_history(&conn).unwrap();
+        crate::t_migration::migrate_people_state(&conn).unwrap();
         conn
     }
     fn assignments(conn: &Connection) -> Vec<(i64, Option<i64>, bool)> {
