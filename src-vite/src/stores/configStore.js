@@ -164,7 +164,7 @@ export const useConfigStore = defineStore('configStore', {
       showToolTip: true,          // show button tooltip
       statusBarFields: null,
       showStatusBar: true,        // show status bar
-      autoCheckUpdates: true,      // automatically check for updates
+      autoCheckUpdates: false,      // automatically check for updates
       fileDeleteBehavior: 'trash',
       debugMode: false,           // debug mode
 

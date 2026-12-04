@@ -3,7 +3,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Lap",
+        "title": "LapPhoto",
         "width": 1200,
         "height": 800,
         "minWidth": 800,
@@ -21,13 +21,21 @@
   "bundle": {
     "windows": {
       "wix": {
-        "fragmentPaths": ["windows/vc-runtime.wxs"],
-        "componentGroupRefs": ["LapVcRuntimeCheck"]
+        "fragmentPaths": [
+          "windows/vc-runtime.wxs"
+        ],
+        "componentGroupRefs": [
+          "LapVcRuntimeCheck"
+        ]
       }
     },
     "resources": {
-      "resources/models/*": "models",
-      "resources/ffmpeg/*": "ffmpeg"
+      "resources/ffmpeg/*": "ffmpeg",
+      "resources/models/det_500m.onnx": "models/det_500m.onnx",
+      "resources/models/w600k_r50.onnx": "models/w600k_r50.onnx",
+      "resources/models/text_model.onnx": "models/text_model.onnx",
+      "resources/models/vision_model.onnx": "models/vision_model.onnx",
+      "resources/models/tokenizer.json": "models/tokenizer.json"
     }
   }
 }

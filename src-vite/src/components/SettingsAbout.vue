@@ -83,41 +83,14 @@
       <div class="ui-section-header">
         <span class="ui-section-title">{{ $t('settings.about.section_updates') }}</span>
       </div>
-      <div class="ui-section-row gap-4">
-        <div class="min-w-0 flex-1 flex flex-col gap-0.5 text-sm leading-5">
-          <div>{{ updateStatusText }}</div>
-          <progress
-            v-if="isDownloadingUpdate"
-            class="progress progress-primary mt-1 h-1.5 w-full"
-            :value="downloadPercent === null ? undefined : downloadPercent"
-            max="100"
-          ></progress>
-        </div>
-        <button
-          class="btn btn-sm btn-ghost rounded-box bg-base-100 border border-base-content/30 text-base-content/70 hover:text-base-content shrink-0"
-          :disabled="isCheckingUpdate || isInstallingUpdate || isDownloadingUpdate"
-          @click="handleUpdateAction"
-        >
-          <span v-if="isCheckingUpdate || isInstallingUpdate || isDownloadingUpdate" class="loading loading-spinner loading-xs"></span>
-          <span v-else>{{ updateButtonText }}</span>
-        </button>
-      </div>
-      <div class="ui-section-row gap-4">
-        <div class="flex flex-col gap-0.5 text-sm leading-5">
-          <div>{{ $t('settings.general.auto_check_updates') }}</div>
-        </div>
-        <input type="checkbox" class="toggle toggle-primary toggle-sm" v-model="config.settings.autoCheckUpdates" />
-      </div>
+      <div class="ui-section-row text-sm leading-5">{{ $t('settings.about.auto_update.disabled') }}</div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, onMounted } from 'vue';
-import { useI18n } from 'vue-i18n';
 import { getPackageInfo, getBuildTime } from '@/common/api';
-import { useAppUpdater } from '@/common/updater';
-import { config } from '@/common/config';
 import { IconGithub, IconLink, IconLock, IconFocus } from '@/common/icons';
 import iconLogo from '@/assets/images/icon.png';
 
@@ -147,36 +120,6 @@ const issuesUrl = computed(() => {
   if (!repo) return 'https://github.com/julyx10/lap/issues';
   return repo.endsWith('/') ? `${repo}issues` : `${repo}/issues`;
 });
-const { locale, messages } = useI18n();
-const localeMsg = computed(() => messages.value[locale.value] as any);
-const {
-  isCheckingUpdate,
-  isInstallingUpdate,
-  isDownloadingUpdate,
-  isUpdateReadyToRestart,
-  updateAvailable,
-  updateVersion,
-  downloadProgressLabel,
-  downloadPercent,
-  checkError,
-  updateButtonText,
-  handleUpdateAction,
-} = useAppUpdater(localeMsg, { toastPlacement: 'center', silent: true });
-
-// Status line for the Updates section: reflects the current update state.
-const updateStatusText = computed(() => {
-  const au = localeMsg.value.settings.about.auto_update;
-  if (isDownloadingUpdate.value) return downloadProgressLabel.value;
-  if (isInstallingUpdate.value) return au.installing;
-  if (isCheckingUpdate.value) return au.checking;
-  if (checkError.value) return checkError.value;
-  if (isUpdateReadyToRestart.value) return au.update_installed_waiting_restart;
-  if (updateAvailable.value && updateVersion.value) {
-    return au.new_version_available.replace('{version}', updateVersion.value);
-  }
-  return au.latest_version;
-});
-
 onMounted(async () => {
   try {
     packageInfo.value = await getPackageInfo();

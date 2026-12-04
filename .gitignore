@@ -3,6 +3,10 @@
 .workbuddy/
 .continue/
 .cargo/
+.pnpm-cache/
+.pnpm-store/
+__pycache__/
+*.pyc
 target/
 skills/
 .DS_Store

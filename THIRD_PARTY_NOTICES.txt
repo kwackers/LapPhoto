@@ -11,7 +11,7 @@ targets/features are excluded.
 Update this list when release dependencies, targets or bundled assets change.
 
 Distribution notes:
-InsightFace buffalo_s model weights are restricted to non-commercial research.
+InsightFace buffalo_s detection and buffalo_l ArcFace ResNet50 recognition weights are restricted to non-commercial research. Their terms are separate from the application's GPL license.
 FFmpeg external-library notices are upstream snapshots; exact binary versions vary by platform.
 GPL/LGPL source and relinking requirements must be assessed separately.
 

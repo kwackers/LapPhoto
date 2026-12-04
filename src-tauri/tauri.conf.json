@@ -1,7 +1,7 @@
 {
-  "productName": "Lap",
+  "productName": "LapPhoto",
   "version": "0.4.1",
-  "identifier": "com.julyx10.lap",
+  "identifier": "io.github.kwackers.lapphoto",
   "build": {
     "beforeBuildCommand": "pnpm --dir ../src-vite build",
     "beforeDevCommand": "pnpm --dir ../src-vite dev",
@@ -54,24 +54,21 @@
     "active": true,
     "category": "Graphics and Design",
     "targets": "all",
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "icon": [
       "icons/icon.png",
       "icons/icon.ico",
       "icons/icon.icns"
     ],
     "resources": {
-      "resources/models/*": "models",
       "resources/ffmpeg/*": "ffmpeg",
-      "../THIRD_PARTY_NOTICES.txt": "licenses/THIRD_PARTY_NOTICES.txt"
+      "../THIRD_PARTY_NOTICES.txt": "licenses/THIRD_PARTY_NOTICES.txt",
+      "resources/models/det_500m.onnx": "models/det_500m.onnx",
+      "resources/models/w600k_r50.onnx": "models/w600k_r50.onnx",
+      "resources/models/text_model.onnx": "models/text_model.onnx",
+      "resources/models/vision_model.onnx": "models/vision_model.onnx",
+      "resources/models/tokenizer.json": "models/tokenizer.json"
     }
   },
-  "plugins": {
-    "updater": {
-      "endpoints": [
-        "https://github.com/julyx10/lap/releases/latest/download/latest.json"
-      ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDUzMEQ0QzM2RTRDOUNEMjUKUldRbHpjbmtOa3dOVXlBYm0rYk9lY2FtVGpzWTJ2NkRqdUtSOEN4eUxwRlVTaUlVbkJ4aHhQS3gK"
-    }
-  }
+  "plugins": {}
 }

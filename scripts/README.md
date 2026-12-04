@@ -65,7 +65,7 @@ These tests execute the actual Bash downloaders in temporary layouts, replacing 
 
 `.github/workflows/test-downloaders.yml` runs Bash syntax checks and the downloader-only suite on Linux and macOS for pull requests and `main` pushes that change `scripts/**` or that workflow. It also supports manual dispatch. The suite uses no upstream downloads or build secrets.
 
-## Deferred recovery and publication plan
+## Recovery and publication plan
 
 Recorded 2026-12-04. The user prefers a public source fork with a private recovery archive. A private independent repository is also an option; either can retain a Git `upstream` remote for reviewing and merging updates from `julyx10/lap`.
 
@@ -79,4 +79,14 @@ Then preserve versioned source and Git history, the actual submodule contents, t
 
 Current Windows development data uses `%LOCALAPPDATA%\com.julyx10.lap.debug`: `libraries\*.db` holds the catalog and face decisions, `app-config.json` holds library configuration/state, and per-library folders hold generated caches. The WebView profile and window state also use `%LOCALAPPDATA%\com.julyx10.lap`. Include both locations in recovery planning, using consistent database snapshots. The normal release data directory is `%LOCALAPPDATA%\com.julyx10.lap` unless the fork's application identifier is changed.
 
-Status: recorded only; the updater change, fresh-folder recovery test, repository publication and Dropbox backup setup remain pending.
+LapPhoto uses `io.github.kwackers.lapphoto`, with its own AppData directory. The native updater plugin, its permissions and its endpoint have been removed, and the UI states that updates are installed manually. The original project's packaging/publishing workflows are restricted to the original repository so this public source fork cannot automatically upload packages containing restricted model weights.
+
+`recovery_snapshot.py` captures private source-history bundles, submodule bundles, exact model/FFmpeg assets, SQLite-consistent database snapshots and caches. With `--include-dependencies`, it also preserves Cargo, Rust, pnpm and ONNX Runtime build inputs. It deliberately does not copy Cargo credentials. Store its output privately; it contains catalogue information and separately licensed models.
+
+```powershell
+python scripts/recovery_snapshot.py capture --output .cargo/recovery/snapshot --app-data "$env:LOCALAPPDATA\com.julyx10.lap.debug" --include-dependencies
+python scripts/recovery_snapshot.py verify --snapshot .cargo/recovery/snapshot
+python scripts/recovery_snapshot.py stage --snapshot .cargo/recovery/snapshot --output .cargo/recovery/restored-source
+```
+
+`stage` uses only local Git bundles and archived assets. A native Windows rebuild still requires the documented C++/Windows SDK build tools. The runnable package is a separate recovery route that does not require compilation. Fresh-folder launch, copied-library migration and the complete offline rebuild must be verified before the recovery plan is marked complete.

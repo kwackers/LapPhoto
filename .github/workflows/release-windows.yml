@@ -37,6 +37,7 @@ env:
 
 jobs:
   setup:
+    if: github.repository == 'julyx10/lap' # Upstream packaging only; LapPhoto recovery builds stay private.
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
@@ -96,6 +97,7 @@ jobs:
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
 
   build-windows:
+    if: github.repository == 'julyx10/lap' # Upstream packaging only; LapPhoto recovery builds stay private.
     needs: setup
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -296,7 +298,7 @@ jobs:
 
   publish-windows:
     # Self-signed test installers must never replace public release assets or latest.json.
-    if: inputs.signing_mode == 'disabled'
+    if: github.repository == 'julyx10/lap' && (inputs.signing_mode == 'disabled')
     needs: build-windows
     runs-on: ubuntu-latest
 

@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.repository == 'julyx10/lap' # Upstream packaging only; LapPhoto recovery builds stay private.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +39,7 @@ jobs:
           path: docs/.vitepress/dist
 
   deploy:
+    if: github.repository == 'julyx10/lap' # Upstream packaging only; LapPhoto recovery builds stay private.
     environment:
       name: 'github-pages'
       url: ${{ steps.deployment.outputs.page_url }}

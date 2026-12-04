@@ -1,11 +1,11 @@
 [package]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-name = "Lap"
+name = "LapPhoto"
 version = "0.4.1"
 description = "An offline-first photo manager for large local libraries."
-homepage = "https://julyx10.github.io/lap"
-repository = "https://github.com/julyx10/lap"
-authors = ["julyx10 <tiangle@gmail.com>"]
+homepage = "https://github.com/kwackers/LapPhoto"
+repository = "https://github.com/kwackers/LapPhoto"
+authors = ["julyx10 <tiangle@gmail.com>", "Steve Ward"]
 edition = "2024"
 license = "GPL-3.0-or-later"
 build = "build.rs"
@@ -37,7 +37,6 @@ tauri-plugin-os = "2.3.2"
 tauri-plugin-fs = "2.4.5"
 tauri-plugin-dialog = "2.6.0"
 tauri-plugin-process = "2.3.1"
-tauri-plugin-updater = "2.10.0"
 tauri-plugin-aptabase = "1.0.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

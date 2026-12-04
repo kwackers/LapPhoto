@@ -35,9 +35,7 @@ env:
 
 jobs:
   build-macos:
-    if: |
-      (github.event_name == 'workflow_dispatch' && (github.event.inputs.platform == 'all' || github.event.inputs.platform == 'macos')) ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.repository == 'julyx10/lap' && ((github.event_name == 'workflow_dispatch' && (github.event.inputs.platform == 'all' || github.event.inputs.platform == 'macos')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -200,9 +198,7 @@ jobs:
           if-no-files-found: error
 
   build-windows:
-    if: |
-      (github.event_name == 'workflow_dispatch' && (github.event.inputs.platform == 'all' || github.event.inputs.platform == 'windows')) ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.repository == 'julyx10/lap' && ((github.event_name == 'workflow_dispatch' && (github.event.inputs.platform == 'all' || github.event.inputs.platform == 'windows')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -381,9 +377,7 @@ jobs:
           if-no-files-found: error
  
   build-linux:
-    if: |
-      (github.event_name == 'workflow_dispatch' && (github.event.inputs.platform == 'all' || github.event.inputs.platform == 'linux')) ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.repository == 'julyx10/lap' && ((github.event_name == 'workflow_dispatch' && (github.event.inputs.platform == 'all' || github.event.inputs.platform == 'linux')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -523,10 +517,7 @@ jobs:
 
   publish-pr-build:
     needs: [build-macos, build-windows, build-linux]
-    if: |
-      always() &&
-      !cancelled() &&
-      contains(needs.*.result, 'success')
+    if: github.repository == 'julyx10/lap' && (always() && !cancelled() && contains(needs.*.result, 'success'))
     runs-on: ubuntu-latest
 
     steps:
