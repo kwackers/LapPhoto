@@ -51,7 +51,7 @@ async function fixture(t, { props = {}, rows = [face(1), face(2)], save, name = 
     editFaces: async (...args) => { calls.writes.push(JSON.parse(JSON.stringify(args))); if (save) await save(...args); },
   };
   const exposed = name === 'FaceReviewDialog'
-    ? 'pending,pendingCount,faces,grid,offset,loading,saving,error,editing,viewingPhoto,toggle,isSelected,corrected,correctionLabel,selectShown,changePage,apply,close,load'
+    ? 'pending,pendingCount,faces,grid,offset,loading,saving,error,editing,viewingPhoto,toggle,selectAction,isSelected,corrected,correctionLabel,selectShown,changePage,apply,close,load'
     : 'targets,search,selectedId,createNew,loading,save,unassign,close';
   const component = scope.run(() => new Function(...Object.keys(dependencies),
     components[name] + `\nreturn {${exposed}};`)(...Object.values(dependencies)));
@@ -91,6 +91,22 @@ test('the person picker stages an existing person, new name or unassignment with
   f.unassign();
   assert.equal(f.calls.events.at(-1)[1].action, 'unassign');
   assert.deepEqual(f.calls.writes, []);
+});
+
+test('native checkbox changes reflect the pending choice, including cancelled or blocked pickers', async t => {
+  const f = await fixture(t);
+  const row = f.faces.value[0];
+  const input = { checked: true };
+  f.selectAction({ target: input }, row, 'confirm');
+  assert.equal(input.checked, true);
+  input.checked = false; f.selectAction({ target: input }, row, 'confirm');
+  assert.equal(input.checked, false);
+  input.checked = true; f.selectAction({ target: input }, row, 'correct');
+  assert.equal(input.checked, false);
+  f.editing.value = null;
+  input.checked = true; f.loading.value = true; f.selectAction({ target: input }, row, 'not_face');
+  assert.equal(input.checked, false);
+  assert.equal(f.pendingCount.value, 0);
 });
 
 test('cancelling a correction retains the old choice; completing it stages and reticking clears it', async t => {
