@@ -2,7 +2,8 @@
 .vscode/
 .workbuddy/
 .continue/
-.cargo/
+.cargo/*
+!.cargo/config.toml
 .pnpm-cache/
 .pnpm-store/
 __pycache__/
