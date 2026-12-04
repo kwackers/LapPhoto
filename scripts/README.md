@@ -71,9 +71,9 @@ Recorded 2026-12-04. The user prefers a public source fork with a private recove
 
 Complete these prerequisites before setting up publication and Dropbox recovery storage:
 
-- [ ] Disable the original project's in-app updater in our build. Git upstream updates should remain an explicit review/merge operation.
-- [ ] Package a Windows build with the exact required models, FFmpeg tools and runtime components.
-- [ ] Restore and test that package from a fresh folder without depending on the current workspace or downloading assets from upstream. Use isolated application data so the recovery test does not alter existing libraries.
+- [x] Disable the original project's in-app updater in our build. Git upstream updates remain an explicit review/merge operation.
+- [x] Package a Windows build with the exact required models, FFmpeg tools and Visual C++ runtime DLLs.
+- [x] Restore and test that package from a fresh folder without downloading assets from upstream. Copy the existing libraries into the fork's separate application-data directory.
 
 Then preserve versioned source and Git history, the actual submodule contents, the runnable package, exact downloaded assets, and the dependencies/toolchain information needed to rebuild. Keep private recovery archives in Dropbox and test restoration. Moving the project folder alone does not capture application data or dependencies stored elsewhere.
 
@@ -89,4 +89,17 @@ python scripts/recovery_snapshot.py verify --snapshot .cargo/recovery/snapshot
 python scripts/recovery_snapshot.py stage --snapshot .cargo/recovery/snapshot --output .cargo/recovery/restored-source
 ```
 
-`stage` uses only local Git bundles and archived assets. A native Windows rebuild still requires the documented C++/Windows SDK build tools. The runnable package is a separate recovery route that does not require compilation. Fresh-folder launch, copied-library migration and the complete offline rebuild must be verified before the recovery plan is marked complete.
+`stage` uses only local Git bundles and archived assets. A native Windows rebuild still requires Visual Studio 2022 C++ tools and a Windows SDK, CMake, NASM, Git and Python. The runnable package is a separate recovery route that does not require compilation. The private archive also includes Node/pnpm and offline WebView2/Visual C++ runtime installers.
+
+```powershell
+.\scripts\rebuild-offline.ps1 -Snapshot D:\Recovery\release-snapshot -Destination D:\Restored\LapPhoto
+```
+
+Verification on Windows, 2026-12-04:
+
+- A source checkout restored from the Git/submodule bundles compiled with Cargo and pnpm offline, using the archived dependencies, Rust toolchain and ONNX Runtime libraries.
+- The packaged executable opened the copied libraries, existing photo thumbnails and originals. People sorting and face-review photo highlighting worked in the release build.
+- Both copied catalogues passed SQLite integrity checks. Exact fingerprints of all people, face assignments, corrections and merge-history rows matched the original databases after the UI checks.
+- Native tests: 419 passed, 7 ignored; the optional local-photo benchmark was excluded. Frontend tests: 27 passed. Recovery helper tests cover live SQLite WAL snapshots and preservation of dependency directories named `lock`.
+
+The release database location is `%LOCALAPPDATA%\io.github.kwackers.lapphoto`. The original development data remains available separately. View preferences in the new WebView profile may need setting again. Catalogue recovery does not back up the original photo folders; keep their separate backup.

@@ -9,6 +9,7 @@ import json
 import shutil
 import sqlite3
 import subprocess
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,7 +28,7 @@ def digest(path):
 
 def copy_tree(source, destination):
     if source.exists():
-        shutil.copytree(source, destination, dirs_exist_ok=True, ignore=shutil.ignore_patterns("LOCK"))
+        shutil.copytree(source, destination, dirs_exist_ok=True)
 
 
 def record(manifest, base, path):
@@ -60,8 +61,8 @@ def snapshot_data(source, output, manifest):
         if not db.is_file():
             raise FileNotFoundError(db)
         dest = target / "libraries" / db.name
-        with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as src:
-            with sqlite3.connect(dest) as dst:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as src:
+            with closing(sqlite3.connect(dest)) as dst:
                 src.backup(dst)
                 assert dst.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
                 manifest["libraries"].append({"id": library["id"], "name": library["name"],
@@ -165,7 +166,7 @@ def verify(args):
         assert path.is_file() and digest(path) == item["sha256"], str(path)
     for library in manifest.get("libraries", []):
         db = root / "app-data/libraries" / (library["id"] + ".db")
-        with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
             assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             assert catalogue_summary(conn) == {k: library[k] for k in ("counts", "face_state")}
     print("Verified", len(manifest["files"]), "files and", len(manifest.get("libraries", [])), "libraries")

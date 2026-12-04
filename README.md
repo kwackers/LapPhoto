@@ -203,8 +203,8 @@ brew install nasm pkg-config autoconf automake libtool cmake
 #   patchelf nasm clang pkg-config autoconf automake libtool cmake
 
 # Clone and build
-git clone --recursive https://github.com/julyx10/lap.git
-cd lap
+git clone --recursive https://github.com/kwackers/LapPhoto.git
+cd LapPhoto
 git submodule update --init --recursive
 cargo install tauri-cli --version "^2.0.0" --locked
 ./scripts/download_models.sh            # Windows: .\scripts\download_models.ps1
