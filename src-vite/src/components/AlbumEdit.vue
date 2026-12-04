@@ -1,5 +1,5 @@
 <template>
-  <ModalDialog class="w-115" :title="isNewAlbum ? $t('album.edit.title_add') : $t('album.edit.title')" position-key="album-edit" @cancel="clickCancel">
+  <ModalDialog class="w-150 max-w-[calc(100vw-2rem)]" :title="isNewAlbum ? $t('album.edit.title_add') : $t('album.edit.title')" position-key="album-edit" @cancel="clickCancel">
     <div role="tablist" class="sidebar-header-tabs shrink-0 select-none" :aria-label="$t('album.edit.title')">
       <button
         v-for="tab in ['general', 'exclusions']"
@@ -175,48 +175,11 @@
         <div class="ui-section">
           <div class="flex flex-col gap-0.5">
             <div class="ui-section-header">
-              <span class="ui-section-title">{{ $t('album.edit.excluded_folders') }}</span>
+              <span class="ui-section-title">{{ $t('album.edit.included_folders') }}</span>
             </div>
-            <p class="ui-section-hint">{{ $t('album.edit.excluded_hint') }}</p>
+            <p class="ui-section-hint">{{ $t('album.edit.folder_selection_hint') }}</p>
           </div>
-          <div
-            v-if="folderOptions.length > 8"
-            :class="[
-              'h-8 flex items-center rounded-box transition-colors bg-base-100/40',
-              isFolderSearchFocused ? 'border-2 border-primary' : 'border border-base-content/10 hover:border-base-content/30',
-            ]"
-          >
-            <IconSearch class="ml-2 w-4 h-4 shrink-0" :class="isFolderSearchFocused ? 'text-primary/70' : 'text-base-content/30'" />
-            <input
-              v-model="folderSearch"
-              type="text"
-              :placeholder="$t('album.edit.search_folders')"
-              :aria-label="$t('album.edit.search_folders')"
-              class="w-full min-w-0 bg-transparent border-none focus:ring-0 px-2 text-sm placeholder-base-content/30 focus:outline-none disabled:opacity-50"
-              @focus="isFolderSearchFocused = true"
-              @blur="isFolderSearchFocused = false"
-              @keydown.esc.stop="folderSearch = ''"
-            />
-            <button
-              v-if="folderSearch"
-              type="button"
-              class="cursor-pointer mr-1 p-1 rounded-box text-base-content/30 hover:text-base-content/70 disabled:opacity-30"
-              :aria-label="$t('menu.tag.clear_search')"
-              @click="folderSearch = ''"
-            >
-              <IconClose class="w-4 h-4" />
-            </button>
-          </div>
-          <p v-if="foldersLoading" class="text-base-content/50">{{ $t('album.edit.loading_folders') }}</p>
-          <p v-else-if="foldersError" class="text-warning">{{ $t('album.edit.folders_unavailable') }}</p>
-          <p v-else-if="!folderOptions.length" class="text-base-content/50">{{ $t('album.edit.no_subfolders') }}</p>
-          <div class="mt-2 max-h-40 overflow-y-auto space-y-1">
-            <label v-for="folder in visibleFolders" :key="folder" class="flex items-center gap-1 py-1 cursor-pointer">
-              <input v-model="excludedFolders" type="checkbox" :value="folder" class="checkbox checkbox-primary checkbox-xs shrink-0" />
-              <IconFolder class="ml-1 w-4 h-4 shrink-0" />
-              <span class="break-all">{{ folder }}</span>
-            </label>
-          </div>
+          <AlbumFolderPicker v-if="selectedFolder" :root-path="selectedFolder" v-model="folderRules" />
         </div>
       </fieldset>
     </section>
@@ -277,7 +240,7 @@
 
 import { ref, watch, onMounted, onUnmounted, computed, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { countFolder, getAlbum, getAllAlbums, listAlbumSubfolders, listenIndexProgress, listenIndexFinished } from '@/common/api';
+import { countFolder, getAlbum, getAllAlbums, listenIndexProgress, listenIndexFinished } from '@/common/api';
 import { useToast } from '@/common/toast';
 import { formatFileSize, formatTimestamp, openFolderDialog, getFolderName, isWithinRootPath } from '@/common/utils';
 import { useUIStore } from '@/stores/uiStore';
@@ -287,7 +250,9 @@ import { getAlbumScanState } from '@/common/scanStatus';
 import ModalDialog from '@/components/ModalDialog.vue';
 import TButton from '@/components/TButton.vue';
 import InfoTooltip from '@/components/InfoTooltip.vue';
-import { IconEdit, IconNewFolder, IconFolder, IconSearch, IconClose, IconExclamation } from '@/common/icons';
+import AlbumFolderPicker from '@/components/AlbumFolderPicker.vue';
+import { folderRulesForAlbum, normalizeFolderRules, type FolderRule } from '@/common/folderSelection';
+import { IconEdit, IconNewFolder, IconExclamation } from '@/common/icons';
 
 const props = defineProps({
   busy: { type: Boolean, default: false },
@@ -317,12 +282,7 @@ const selectedFolder = ref('');
 const activeTab = ref('general');
 const excludedFileTypes = ref<number[]>([]);
 const smallImageFilter = ref(0);
-const excludedFolders = ref<string[]>([]);
-const subfolders = ref<string[]>([]);
-const folderSearch = ref('');
-const isFolderSearchFocused = ref(false);
-const foldersLoading = ref(false);
-const foldersError = ref(false);
+const folderRules = ref<FolderRule[]>([{ path: '', included: true }]);
 const fileTypeOptions = [
   { value: 1, label: 'album.edit.images' },
   { value: 4, label: 'album.edit.raw' },
@@ -330,12 +290,9 @@ const fileTypeOptions = [
 ];
 // Persist the existing inclusion mask; only the checkbox presentation is inverted.
 const fileTypes = computed(() => 7 & ~excludedFileTypes.value.reduce((mask, type) => mask | type, 0));
-const filters = computed(() => ({ fileTypes: fileTypes.value, smallImageFilter: smallImageFilter.value, excludedFolders: [...excludedFolders.value].sort() }));
+const filters = computed(() => ({ fileTypes: fileTypes.value, smallImageFilter: smallImageFilter.value, excludedFolders: [] as string[], folderRules: normalizeFolderRules(folderRules.value) }));
 const initialFilters = ref(JSON.stringify(filters.value));
 const filtersChanged = computed(() => JSON.stringify(filters.value) !== initialFilters.value);
-const folderOptions = computed(() => [...new Set([...subfolders.value, ...excludedFolders.value])].sort((a, b) => a.localeCompare(b)));
-const visibleFolders = computed(() => folderOptions.value.filter(folder => folder.toLowerCase().includes(folderSearch.value.toLowerCase())));
-let folderRequest = 0;
 let countRequest = 0;
 let countTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -385,7 +342,7 @@ async function refreshCount() {
     if (request !== countRequest) return;
     // Subtract the remaining candidates from the unfiltered scope. Overlapping
     // type, pixel and folder rules therefore exclude each file only once.
-    const baseline = result ? await getPreviewCounts(path, { fileTypes: 7, smallImageFilter: 0, excludedFolders: [] }) : null;
+    const baseline = result ? await getPreviewCounts(path, { fileTypes: 7, smallImageFilter: 0, excludedFolders: [], folderRules: [] }) : null;
     if (disposed || request !== countRequest) return;
     previewError.value = !result || !baseline;
     if (result && baseline) {
@@ -419,7 +376,7 @@ function schedulePreview(reset = false) {
   previewLoading.value = !!selectedFolder.value;
   countTimer = setTimeout(refreshCount, 300);
 }
-watch([fileTypes, excludedFolders, smallImageFilter], () => schedulePreview(), { deep: true });
+watch([fileTypes, folderRules, smallImageFilter], () => schedulePreview(), { deep: true });
 
 
 // input 
@@ -492,28 +449,15 @@ const formatFileCount = (count: number, size: number) => size > 0
 let unlistenIndexProgress: (() => void) | undefined;
 let unlistenIndexFinished: (() => void) | undefined;
 
-watch(() => selectedFolder.value, async (newPath) => {
-  const request = ++folderRequest;
-  subfolders.value = [];
-  foldersError.value = false;
-  folderSearch.value = '';
+watch(() => selectedFolder.value, (newPath) => {
   if (!newPath) return;
   if (isNewAlbum.value) {
     inputNameValue.value = getFolderName(newPath);
     inputDescriptionValue.value = '';
     showDescription.value = true;
-    excludedFolders.value = [];
+    folderRules.value = [{ path: '', included: true }];
   }
   schedulePreview(true);
-  foldersLoading.value = true;
-  try {
-    const folders = await listAlbumSubfolders(newPath);
-    if (request === folderRequest) subfolders.value = folders;
-  } catch {
-    if (request === folderRequest) foldersError.value = true;
-  } finally {
-    if (request === folderRequest) foldersLoading.value = false;
-  }
 });
 
 onMounted(async () => {
@@ -561,7 +505,7 @@ onMounted(async () => {
     showDescription.value = inputDescriptionValue.value.trim().length > 0;
     excludedFileTypes.value = [1, 4, 2].filter(type => (Number(album.value.file_types ?? 7) & type) === 0);
     smallImageFilter.value = Number(album.value.small_image_filter || 0);
-    excludedFolders.value = [...(album.value.excluded_folders || [])];
+    folderRules.value = folderRulesForAlbum(album.value);
     initialFilters.value = JSON.stringify(filters.value);
     selectedFolder.value = album.value.path || '';
   }
@@ -575,7 +519,6 @@ onMounted(async () => {
 
 onUnmounted(() => {
   disposed = true;
-  ++folderRequest;
   ++countRequest;
   clearTimeout(countTimer);
   window.removeEventListener('keydown', handleKeyDown);

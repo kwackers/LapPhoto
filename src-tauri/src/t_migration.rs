@@ -214,6 +214,11 @@ fn get_migrations() -> Vec<Migration> {
             description: "Keep smart-album person references valid through merge and undo",
             sql: "",
         },
+        Migration {
+            version: 30,
+            description: "Support nested folder inclusion and exclusion rules",
+            sql: "",
+        },
     ]
 }
 
@@ -616,6 +621,13 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                     SELECT CAST(json_extract(payload,'$.source.id') AS INTEGER),target_id,id
                     FROM person_merge_history WHERE undone=0 AND json_valid(payload) ORDER BY id;")
                     .map_err(|e|e.to_string())?;
+            } else if migration.version == 30 {
+                // Some migration fixtures contain only a subset of the catalogue.
+                // Real catalogues always have albums, created by the base schema.
+                if table_has_column(conn, "albums", "id")? && !table_has_column(conn, "albums", "folder_rules")? {
+                    conn.execute("ALTER TABLE albums ADD COLUMN folder_rules TEXT NOT NULL DEFAULT '[]'", [])
+                        .map_err(|e| e.to_string())?;
+                }
             } else if migration.version == 21 {
                 migrate_tag_tree(conn)?;
             } else if !migration.sql.trim().is_empty() {
@@ -812,11 +824,11 @@ mod album_filter_migration_tests {
         assert!(!has_exclusion_index(&conn));
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 29);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 30);
         // Running again changes nothing.
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 29);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 30);
     }
 
     #[test]
@@ -878,7 +890,21 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=17;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(),29);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(),30);
+    }
+
+    #[test]
+    fn nested_folder_migration_preserves_existing_exclusions_and_is_restartable() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE albums(id INTEGER PRIMARY KEY,path TEXT,excluded_folders TEXT);
+            INSERT INTO albums VALUES(7,'/photos','[\"Holidays\"]'); PRAGMA user_version=29;").unwrap();
+        for _ in 0..2 {
+            check_and_migrate(&conn).unwrap();
+            let saved = conn.query_row("SELECT id,path,excluded_folders,folder_rules FROM albums", [],
+                |row| Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?))).unwrap();
+            assert_eq!(saved,(7,"/photos".into(),"[\"Holidays\"]".into(),"[]".into()));
+            conn.execute_batch("PRAGMA user_version=29").unwrap();
+        }
     }
 
     #[test]
@@ -893,7 +919,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=18;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 29);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 30);
     }
 
     #[test]
@@ -908,7 +934,7 @@ mod album_filter_migration_tests {
         conn.execute_batch("UPDATE afiles SET e_title='Existing'; PRAGMA user_version=21;").unwrap();
         check_and_migrate(&conn).unwrap();
         assert_eq!(conn.query_row("SELECT e_title FROM afiles", [], |r| r.get::<_,String>(0)).unwrap(), "Existing");
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 29);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 30);
     }
 }
 

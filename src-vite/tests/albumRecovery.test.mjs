@@ -5,7 +5,7 @@ import ts from 'typescript';
 import { reactive } from 'vue';
 
 const read = path => fs.readFileSync(new URL(path, import.meta.url), 'utf8');
-const compile = source => ts.transpile(source.replace(/^import .*;\n/gm, '').replace(/export /g, ''), { target: ts.ScriptTarget.ES2022 });
+const compile = source => ts.transpile(source.replace(/^import [^\r\n]*;\r?\n/gm, '').replace(/export /g, ''), { target: ts.ScriptTarget.ES2022 });
 function fixture() {
   const libConfig = { _libraryId: 'smb-test' };
   const access = new Function('reactive', 'libConfig', compile(read('../src/common/availability.ts')) +

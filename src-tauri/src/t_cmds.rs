@@ -602,7 +602,9 @@ pub fn get_album_visible_counts() -> Result<HashMap<i64, i64>, String> {
 /// add an album
 #[tauri::command]
 pub fn add_album(app_handle: tauri::AppHandle, folder_path: &str, name: String, description: String,
-    file_types: i64, small_image_filter: i64, excluded_folders: Vec<String>) -> Result<Album, String> {
+    file_types: i64, small_image_filter: i64, excluded_folders: Vec<String>,
+    folder_rules: Option<Vec<crate::t_album_scope::FolderRule>>) -> Result<Album, String> {
+    if let Some(rules) = &folder_rules { crate::t_album_scope::FolderSelection::new(rules)?; }
     t_utils::authorize_directory_scope(&app_handle, folder_path).map_err(|e| {
         format!(
             "Error while authorizing album folder '{}': {}",
@@ -612,7 +614,11 @@ pub fn add_album(app_handle: tauri::AppHandle, folder_path: &str, name: String, 
 
     let album = Album::add_album_to_db(folder_path)?;
     let id = album.id.ok_or("New album has no id")?;
-    if let Err(error) = Album::edit(id, &name, &description, file_types, small_image_filter, &excluded_folders) {
+    let saved = match folder_rules {
+        Some(rules) => Album::edit_with_folder_rules(id, &name, &description, file_types, small_image_filter, &rules),
+        None => Album::edit(id, &name, &description, file_types, small_image_filter, &excluded_folders),
+    };
+    if let Err(error) = saved {
         let _ = Album::delete_from_db(id);
         return Err(error);
     }
@@ -622,11 +628,16 @@ pub fn add_album(app_handle: tauri::AppHandle, folder_path: &str, name: String, 
 /// edit an album
 #[tauri::command]
 pub async fn edit_album(state: State<'_, IndexCancellation>, id: i64, name: String, description: String,
-    file_types: i64, small_image_filter: i64, excluded_folders: Vec<String>) -> Result<usize, String> {
+    file_types: i64, small_image_filter: i64, excluded_folders: Vec<String>,
+    folder_rules: Option<Vec<crate::t_album_scope::FolderRule>>) -> Result<usize, String> {
     // Block new scans/syncs, then finish cancellation before changing the scope
     // used by the running scan's sweep.
     let old = Album::get_album_by_id(id)?;
-    let scope_changed = old.file_types != file_types || old.excluded_folders != excluded_folders
+    let selection = match &folder_rules {
+        Some(rules) => crate::t_album_scope::FolderSelection::new(rules)?,
+        None => crate::t_album_scope::FolderSelection::from_saved(&[], &excluded_folders),
+    };
+    let scope_changed = old.file_types != file_types || old.folder_selection() != selection
         || old.small_image_filter != small_image_filter;
     let _scope_guard = scope_changed.then(|| t_utils::AlbumRemovalGuard::acquire(id));
     if scope_changed {
@@ -635,21 +646,16 @@ pub async fn edit_album(state: State<'_, IndexCancellation>, id: i64, name: Stri
     }
     let lock = t_utils::album_sync_lock(id);
     let _guard = lock.lock().map_err(|_| "Album sync lock poisoned".to_string())?;
-    Album::edit(id, &name, &description, file_types, small_image_filter, &excluded_folders)
+    match folder_rules {
+        Some(rules) => Album::edit_with_folder_rules(id, &name, &description, file_types, small_image_filter, &rules),
+        None => Album::edit(id, &name, &description, file_types, small_image_filter, &excluded_folders),
+    }
 }
 
 #[tauri::command]
-pub async fn list_album_subfolders(path: String) -> Result<Vec<String>, String> {
+pub async fn list_album_subfolders(path: String, relative_path: Option<String>) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut names = Vec::new();
-        for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
-                names.push(entry.file_name().to_string_lossy().to_string());
-            }
-        }
-        names.sort_by_key(|name| name.to_lowercase());
-        Ok(names)
+        t_utils::list_album_subfolders(std::path::Path::new(&path), relative_path.as_deref().unwrap_or(""))
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -835,16 +841,17 @@ pub fn fetch_folder(
 
 /// count all files in a folder (include all sub-folders)
 #[tauri::command]
-pub async fn count_folder(path: String, file_types: Option<i64>, excluded_folders: Option<Vec<String>>, small_image_filter: Option<i64>) -> Result<(u64, u64, u64, u64, u64, u64, u64), String> {
+pub async fn count_folder(path: String, file_types: Option<i64>, excluded_folders: Option<Vec<String>>, small_image_filter: Option<i64>,
+    folder_rules: Option<Vec<crate::t_album_scope::FolderRule>>) -> Result<(u64, u64, u64, u64, u64, u64, u64), String> {
+    let selection = match folder_rules {
+        Some(rules) => crate::t_album_scope::FolderSelection::new(&rules)?,
+        None => crate::t_album_scope::FolderSelection::from_saved(&[], &excluded_folders.clone().unwrap_or_default()),
+    };
     tauri::async_runtime::spawn_blocking(move || {
         if !t_utils::directory_accessible(&path) {
             return Err("Folder is unavailable".to_string());
         }
-        Ok(if file_types.is_none() && excluded_folders.is_none() && small_image_filter.is_none() {
-            t_utils::count_folder_files(&path)
-        } else {
-            t_utils::count_folder_files_filtered(&path, file_types.unwrap_or(7), &excluded_folders.unwrap_or_default(), small_image_filter.unwrap_or(0))
-        })
+        Ok(t_utils::count_folder_files_with_selection(&path, file_types.unwrap_or(7), &selection, small_image_filter.unwrap_or(0)))
     })
         .await
         .map_err(|e| format!("Failed to count folder: {}", e))?

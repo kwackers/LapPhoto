@@ -442,7 +442,7 @@ impl FileNode {
             .min_depth(1)
             .max_depth(1)
             .into_iter()
-            .filter_entry(|entry| is_visible_or_root(entry) && !album.is_some_and(|album| album.excludes_path(entry.path())))
+            .filter_entry(|entry| is_visible_or_root(entry) && !album.is_some_and(|album| !album.can_traverse_folder(entry.path())))
         {
             let entry = entry.map_err(|e| e.to_string())?;
             let entry_path = entry.path();
@@ -2682,7 +2682,7 @@ fn scan_new_child_folders(
     folder_path_migrations: &mut Vec<FolderPathMigration>,
 ) -> Result<ChildFolderScan, String> {
     let album = Album::get_album_by_id(album_id)?;
-    if album.excludes_path(Path::new(folder_path)) {
+    if !album.can_traverse_folder(Path::new(folder_path)) {
         return Ok(ChildFolderScan { folders: Vec::new(), child_paths: Vec::new(), has_subfolders: false,
             deleted_folder_count: 0 });
     }
@@ -2701,7 +2701,7 @@ fn scan_new_child_folders(
         if !file_type.is_dir() {
             continue;
         }
-        if album.excludes_path(&entry.path()) { continue; }
+        if !album.can_traverse_folder(&entry.path()) { continue; }
         has_subfolders = true;
 
         let child_path = entry.path().to_string_lossy().to_string();
@@ -3554,6 +3554,24 @@ fn skip_excluded_image(album: &Album, path: &str, file_type: i64) -> Result<Opti
     Ok(None)
 }
 
+/// Browse one directory at a time; opening the picker never recursively walks
+/// the photo collection. Do not follow junctions or symlinks outside the root.
+pub fn list_album_subfolders(root: &Path, relative: &str) -> Result<Vec<String>, String> {
+    crate::t_album_scope::validate_relative_path(relative)?;
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let target = root.join(relative).canonicalize().map_err(|e| e.to_string())?;
+    if !target.starts_with(&root) { return Err("Folder is outside the album".into()); }
+    let mut names = Vec::new();
+    for entry in WalkDir::new(target).min_depth(1).max_depth(1).into_iter().filter_entry(is_visible_or_root) {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if entry.file_type().is_dir() && !entry.path_is_symlink() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    names.sort_by_key(|name| name.to_lowercase());
+    Ok(names)
+}
+
 /// Get folder, media, and scan candidate totals (including all sub-folders).
 pub fn count_folder_files(path: &str) -> (u64, u64, u64, u64, u64, u64, u64) {
     count_folder_files_filtered(path, 7, &[], 0)
@@ -3564,6 +3582,17 @@ pub fn count_folder_files_filtered(path: &str, file_types: i64, excluded_folders
 }
 
 fn count_folder_files_cancellable(path: &str, file_types: i64, excluded_folders: &[String],
+    small_image_filter: i64, is_cancelled: impl Fn() -> bool) -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
+    let selection = crate::t_album_scope::FolderSelection::from_saved(&[], excluded_folders);
+    count_folder_files_with_selection_cancellable(path, file_types, &selection, small_image_filter, is_cancelled)
+}
+
+pub fn count_folder_files_with_selection(path: &str, file_types: i64, selection: &crate::t_album_scope::FolderSelection,
+    small_image_filter: i64) -> (u64, u64, u64, u64, u64, u64, u64) {
+    count_folder_files_with_selection_cancellable(path, file_types, selection, small_image_filter, || false).unwrap_or_default()
+}
+
+fn count_folder_files_with_selection_cancellable(path: &str, file_types: i64, selection: &crate::t_album_scope::FolderSelection,
     small_image_filter: i64, is_cancelled: impl Fn() -> bool) -> Option<(u64, u64, u64, u64, u64, u64, u64)> {
     let mut folder_count = 0;
     let mut image_file_count = 0;
@@ -3576,8 +3605,9 @@ fn count_folder_files_cancellable(path: &str, file_types: i64, excluded_folders:
     // Use WalkDir to iterate over directory entries
     for entry in WalkDir::new(path)
         .into_iter()
-        .filter_entry(|entry| is_visible_or_root(entry)
-            && !Album::path_is_excluded(Path::new(path), excluded_folders, entry.path()))
+        .filter_entry(|entry| is_visible_or_root(entry) && if entry.file_type().is_dir() {
+            selection.can_traverse(Path::new(path), entry.path())
+        } else { selection.includes_file(Path::new(path), entry.path()) })
         .filter_map(Result::ok)
     {
         if is_cancelled() { return None; }
@@ -4541,7 +4571,8 @@ pub async fn index_album_worker(
     }
 
     // Never persist a partial pre-count when cancellation interrupts traversal.
-    let counts = count_folder_files_cancellable(&album.path, album.file_types, &album.excluded_folders, album.small_image_filter,
+    let selection = album.folder_selection();
+    let counts = count_folder_files_with_selection_cancellable(&album.path, album.file_types, &selection, album.small_image_filter,
         || cancellation_token.lock().map(|flags| flags.get(&album_id) == Some(&true)).unwrap_or(true));
     let Some((_folders, image_count, _image_size, video_count, _video_size, scan_total, scan_total_size)) = counts else {
         app_handle.emit("index_finished", FinishedPayload {
@@ -4589,7 +4620,9 @@ pub async fn index_album_worker(
     let mut thumbnail_join_set: JoinSet<Result<bool, String>> = JoinSet::new();
     for entry in WalkDir::new(&album.path)
         .into_iter()
-        .filter_entry(|entry| is_visible_or_root(entry) && !album.excludes_path(entry.path()))
+        .filter_entry(|entry| is_visible_or_root(entry) && if entry.file_type().is_dir() {
+            selection.can_traverse(Path::new(&album.path), entry.path())
+        } else { selection.includes_file(Path::new(&album.path), entry.path()) })
     {
         // Check cancellation
         if let Some(&true) = cancellation_token.lock().unwrap().get(&album_id) {
@@ -4983,6 +5016,30 @@ mod album_scan_filter_tests {
         assert_eq!((counts.1,counts.3,counts.5),(0,1,1));
         let counts = count_folder_files(root.to_str().unwrap());
         assert_eq!((counts.1,counts.3,counts.5),(4,1,5));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nested_selection_precount_skips_parent_files_and_unselected_branches() {
+        use crate::t_album_scope::{FolderRule, FolderSelection};
+        let root = std::env::temp_dir().join(format!("lap-nested-selection-{}", uuid::Uuid::new_v4()));
+        for folder in ["Holidays/Trip/Day 1", "Holidays/Other trip", "Family/2025", "Family/2024", "Other"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for name in ["root.jpg", "Holidays/parent.jpg", "Holidays/Trip/selected.jpg", "Holidays/Trip/Day 1/selected.mp4",
+            "Holidays/Other trip/excluded.jpg", "Family/2025/selected.cr2", "Family/2024/excluded.jpg", "Other/excluded.jpg"] {
+            fs::write(root.join(name), b"123").unwrap();
+        }
+        let selection = FolderSelection::new(&[
+            FolderRule { path:"".into(), included:false }, FolderRule { path:"Holidays/Trip".into(), included:true },
+            FolderRule { path:"Family/2025".into(), included:true },
+        ]).unwrap();
+        let counts = count_folder_files_with_selection(root.to_str().unwrap(),7,&selection,0);
+        assert_eq!((counts.1,counts.3,counts.5,counts.6),(2,1,3,9));
+        let none = FolderSelection::new(&[FolderRule { path:"".into(), included:false }]).unwrap();
+        assert_eq!(count_folder_files_with_selection(root.to_str().unwrap(),7,&none,0).5,0);
+        assert_eq!(list_album_subfolders(&root,"Holidays").unwrap(),["Other trip","Trip"]);
+        assert!(list_album_subfolders(&root,"../sibling").is_err());
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -223,6 +223,8 @@ pub struct Album {
     pub file_types: i64, // 1=photos, 2=videos, 4=RAW
     pub small_image_filter: i64,
     pub excluded_folders: Vec<String>,
+    #[serde(default)]
+    pub folder_rules: Vec<crate::t_album_scope::FolderRule>,
 }
 
 fn default_album_visible() -> bool {
@@ -247,14 +249,20 @@ impl Album {
     }
 
     pub fn excludes_path(&self, path: &Path) -> bool {
-        Self::path_is_excluded(Path::new(&self.path), &self.excluded_folders, path)
+        !self.folder_selection().includes_folder(Path::new(&self.path), path)
+    }
+
+    pub fn folder_selection(&self) -> crate::t_album_scope::FolderSelection {
+        crate::t_album_scope::FolderSelection::from_saved(&self.folder_rules, &self.excluded_folders)
+    }
+
+    pub fn can_traverse_folder(&self, path: &Path) -> bool {
+        self.folder_selection().can_traverse(Path::new(&self.path), path)
     }
 
     pub(crate) fn path_is_excluded(root: &Path, excluded_folders: &[String], path: &Path) -> bool {
-        let Ok(relative) = path.strip_prefix(root) else { return false; };
-        relative.components().next().is_some_and(|component| {
-            excluded_folders.iter().any(|folder| component.as_os_str() == folder.as_str())
-        })
+        if !path.starts_with(root) { return false; }
+        !crate::t_album_scope::FolderSelection::from_saved(&[], excluded_folders).includes_folder(root, path)
     }
 
     pub fn edit(id: i64, name: &str, description: &str, file_types: i64,
@@ -272,14 +280,38 @@ impl Album {
         Self::edit_on(&mut conn, id, name, description, file_types, small_image_filter, excluded_folders)
     }
 
+    pub fn edit_with_folder_rules(id: i64, name: &str, description: &str, file_types: i64,
+        small_image_filter: i64, rules: &[crate::t_album_scope::FolderRule]) -> Result<usize, String> {
+        if !(1..=7).contains(&file_types) || !matches!(small_image_filter, 0 | 160 | 320 | 640) {
+            return Err("Invalid album filters".into());
+        }
+        let rules = crate::t_album_scope::FolderSelection::new(rules)?.rules;
+        let mut conn = open_conn()?;
+        Self::save_filters_on(&mut conn, id, name, description, file_types, small_image_filter, &[], &rules)
+    }
+
     fn edit_on(conn: &mut Connection, id: i64, name: &str, description: &str, file_types: i64,
         small_image_filter: i64, excluded_folders: &[String]) -> Result<usize, String> {
+        Self::save_filters_on(conn, id, name, description, file_types, small_image_filter, excluded_folders, &[])
+    }
+
+    fn save_filters_on(conn: &mut Connection, id: i64, name: &str, description: &str, file_types: i64,
+        small_image_filter: i64, excluded_folders: &[String], rules: &[crate::t_album_scope::FolderRule]) -> Result<usize, String> {
         let excluded = serde_json::to_string(excluded_folders).map_err(|e| e.to_string())?;
+        let saved_rules = serde_json::to_string(rules).map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let scope_changed = tx.query_row("SELECT file_types, small_image_filter, excluded_folders, folder_rules FROM albums WHERE id=?1",
+            [id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                row.get::<_, String>(2)?, row.get::<_, String>(3)?))).map_err(|e| e.to_string())?;
+        let previous = crate::t_album_scope::FolderSelection::from_saved(
+            &serde_json::from_str::<Vec<crate::t_album_scope::FolderRule>>(&scope_changed.3).map_err(|e| e.to_string())?,
+            &serde_json::from_str::<Vec<String>>(&scope_changed.2).map_err(|e| e.to_string())?);
+        let changed_scope = scope_changed.0 != file_types || scope_changed.1 != small_image_filter
+            || previous != crate::t_album_scope::FolderSelection::from_saved(rules, excluded_folders);
         let changed = tx.execute("UPDATE albums SET name=?1, description=?2,
-            indexed=CASE WHEN file_types != ?3 OR excluded_folders != ?5 OR COALESCE(small_image_filter, 0) != ?4 THEN 0 ELSE indexed END,
-            file_types=?3, small_image_filter=?4, excluded_folders=?5 WHERE id=?6",
-            params![name, description, file_types, small_image_filter, excluded, id]).map_err(|e| e.to_string())?;
+            indexed=CASE WHEN ?8 THEN 0 ELSE indexed END,
+            file_types=?3, small_image_filter=?4, excluded_folders=?5, folder_rules=?7 WHERE id=?6",
+            params![name, description, file_types, small_image_filter, excluded, id, saved_rules, changed_scope]).map_err(|e| e.to_string())?;
         // Pairing is derived state. A retained excluded companion must not still
         // be opened through an included RAW or Live Photo primary.
         tx.execute("UPDATE afiles SET media_subtype=NULL, live_photo_video_id=NULL
@@ -323,6 +355,7 @@ impl Album {
             file_types: 7,
             small_image_filter: 0,
             excluded_folders: Vec::new(),
+            folder_rules: Vec::new(),
         })
     }
 
@@ -350,6 +383,8 @@ impl Album {
             file_types: row.get(17)?,
             small_image_filter: row.get::<_, Option<i64>>(18)?.unwrap_or(0),
             excluded_folders: serde_json::from_str(&row.get::<_, String>(19)?).unwrap_or_default(),
+            folder_rules: serde_json::from_str(&row.get::<_, String>(20)?)
+                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(20, rusqlite::types::Type::Text, Box::new(e)))?,
         })
     }
 
@@ -357,7 +392,7 @@ impl Album {
     fn fetch(path: &str) -> Result<Option<Self>, String> {
         let conn = open_conn()?;
         let result = conn.query_row(
-            "SELECT id, name, path, created_at, modified_at, display_order_id, cover_file_id, description, indexed, total, skipped_count, skipped_size, failed_count, failed_size, merged_count, merged_size, last_scan_time, file_types, small_image_filter, excluded_folders
+            "SELECT id, name, path, created_at, modified_at, display_order_id, cover_file_id, description, indexed, total, skipped_count, skipped_size, failed_count, failed_size, merged_count, merged_size, last_scan_time, file_types, small_image_filter, excluded_folders, folder_rules
             FROM albums WHERE path = ?1",
             params![path],
             Self::from_row
@@ -489,7 +524,7 @@ impl Album {
         let conn = open_conn()?;
 
         let query =
-            "SELECT id, name, path, created_at, modified_at, display_order_id, cover_file_id, description, indexed, total, skipped_count, skipped_size, failed_count, failed_size, merged_count, merged_size, last_scan_time, file_types, small_image_filter, excluded_folders
+            "SELECT id, name, path, created_at, modified_at, display_order_id, cover_file_id, description, indexed, total, skipped_count, skipped_size, failed_count, failed_size, merged_count, merged_size, last_scan_time, file_types, small_image_filter, excluded_folders, folder_rules
             FROM albums
             ORDER BY display_order_id ASC";
 
@@ -515,7 +550,7 @@ impl Album {
     pub fn get_album_by_id(id: i64) -> Result<Self, String> {
         let conn = open_conn()?;
         let result = conn.query_row(
-            "SELECT id, name, path, created_at, modified_at, display_order_id, cover_file_id, description, indexed, total, skipped_count, skipped_size, failed_count, failed_size, merged_count, merged_size, last_scan_time, file_types, small_image_filter, excluded_folders
+            "SELECT id, name, path, created_at, modified_at, display_order_id, cover_file_id, description, indexed, total, skipped_count, skipped_size, failed_count, failed_size, merged_count, merged_size, last_scan_time, file_types, small_image_filter, excluded_folders, folder_rules
             FROM albums WHERE id = ?1",
             params![id],
             Self::from_row
@@ -1191,9 +1226,11 @@ impl AFolder {
             .iter()
             .map(|folder| folder.path.as_str())
             .collect::<HashSet<_>>();
+        let selection = album.folder_selection();
         let missing_paths = Self::get_paths_by_album_id(album_id)?
             .into_iter()
-            .filter(|path| !seen_paths.contains(path.as_str()) && !album.excludes_path(Path::new(path)))
+            .filter(|path| !seen_paths.contains(path.as_str())
+                && selection.subtree_fully_included(Path::new(&album.path), Path::new(path)))
             .collect::<Vec<_>>();
         let missing_paths = missing_folder_roots(missing_paths);
 
@@ -1214,22 +1251,26 @@ impl AFolder {
         seen_paths: &HashSet<String>,
     ) -> Result<usize, String> {
         let album = Album::get_album_by_id(album_id)?;
-        let missing_children = Self::get_paths_by_album_id(album_id)?
-            .into_iter()
+        let selection = album.folder_selection();
+        let all_paths = Self::get_paths_by_album_id(album_id)?;
+        let missing_children = all_paths.iter()
             .filter(|path| {
                 Path::new(path).parent() == Some(Path::new(parent_path))
-                    && !seen_paths.contains(path)
-                    && !album.excludes_path(Path::new(path))
+                    && !seen_paths.contains(path.as_str())
+                    && selection.can_traverse(Path::new(&album.path), Path::new(path))
             })
             .collect::<Vec<_>>();
+        let deletable = missing_folder_roots(all_paths.iter().filter(|path| {
+            missing_children.iter().any(|missing| Path::new(path).starts_with(missing))
+                && selection.subtree_fully_included(Path::new(&album.path), Path::new(path))
+        }).cloned().collect());
 
         let folders = Self::get_all()?;
         let mut deleted_count = 0;
-        for path in missing_children {
-            let descendant_prefix = format!("{}{}", path, std::path::MAIN_SEPARATOR);
+        for path in deletable {
             for folder in folders.iter().filter(|folder| {
                 folder.album_id == album_id
-                    && (folder.path == path || folder.path.starts_with(&descendant_prefix))
+                    && Path::new(&folder.path).starts_with(&path)
             }) {
                 if let Some(folder_id) = folder.id {
                     for file in AFile::get_files_by_folder_id(folder_id)? {
@@ -4055,11 +4096,7 @@ impl AFile {
     }
 
     fn album_folder_excluded_predicate(folder: &str, album: &str) -> String {
-        format!("EXISTS (SELECT 1 FROM json_each({album}.excluded_folders) excluded
-            WHERE replace({folder}.path, char(92), '/') = rtrim(replace({album}.path, char(92), '/'), '/') || '/' || excluded.value
-            OR substr(replace({folder}.path, char(92), '/'), 1,
-                length(rtrim(replace({album}.path, char(92), '/'), '/') || '/' || excluded.value || '/'))
-                = rtrim(replace({album}.path, char(92), '/'), '/') || '/' || excluded.value || '/')")
+        crate::t_album_scope::excluded_sql(folder, album)
     }
 
     // Reuse the base query's existing joins for output visibility.
@@ -4083,7 +4120,7 @@ impl AFile {
             AND {alias}.folder_id NOT IN (
                 SELECT excluded_folder.id FROM afolders excluded_folder JOIN albums excluded_album
                 ON excluded_album.id = excluded_folder.album_id
-                WHERE excluded_album.excluded_folders != '[]' AND {}))",
+                WHERE (excluded_album.excluded_folders != '[]' OR excluded_album.folder_rules != '[]') AND {}))",
             Self::album_media_predicate(alias, "scope_album"),
             Self::album_folder_excluded_predicate("excluded_folder", "excluded_album"))
     }
@@ -11172,8 +11209,8 @@ mod favorites_filter_tests {
     #[test]
     fn favorite_filter_intersects_any_smart_rules_without_changing_them() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE albums(id INTEGER PRIMARY KEY, path TEXT, file_types INTEGER, small_image_filter INTEGER, excluded_folders TEXT);
-            INSERT INTO albums VALUES(1, '/', 7, NULL, '[]');
+        conn.execute_batch("CREATE TABLE albums(id INTEGER PRIMARY KEY, path TEXT, file_types INTEGER, small_image_filter INTEGER, excluded_folders TEXT, folder_rules TEXT NOT NULL DEFAULT '[]');
+            INSERT INTO albums(id,path,file_types,small_image_filter,excluded_folders) VALUES(1, '/', 7, NULL, '[]');
             CREATE TABLE afolders(id INTEGER PRIMARY KEY, album_id INTEGER, path TEXT, is_excluded_from_search INTEGER);
             INSERT INTO afolders VALUES(1, 1, '/photos', 0);
             CREATE TABLE afiles(id INTEGER PRIMARY KEY, folder_id INTEGER, live_photo_video_id INTEGER, width INTEGER, height INTEGER, file_type INTEGER, rating INTEGER, is_favorite INTEGER);
@@ -11238,8 +11275,8 @@ mod tag_tree_query_tests {
     #[test]
     fn subtree_filter_deduplicates_and_honors_visibility() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE albums(id INTEGER PRIMARY KEY, path TEXT, file_types INTEGER, small_image_filter INTEGER, excluded_folders TEXT);
-            INSERT INTO albums VALUES(1, '/', 7, NULL, '[]');
+        conn.execute_batch("CREATE TABLE albums(id INTEGER PRIMARY KEY, path TEXT, file_types INTEGER, small_image_filter INTEGER, excluded_folders TEXT, folder_rules TEXT NOT NULL DEFAULT '[]');
+            INSERT INTO albums(id,path,file_types,small_image_filter,excluded_folders) VALUES(1, '/', 7, NULL, '[]');
             CREATE TABLE afolders(id INTEGER PRIMARY KEY, album_id INTEGER, path TEXT, is_excluded_from_search INTEGER);
             INSERT INTO afolders VALUES(1, 1, '/visible', 0), (2, 1, '/excluded', 1);
             CREATE TABLE afiles(id INTEGER PRIMARY KEY, folder_id INTEGER, live_photo_video_id INTEGER, width INTEGER, height INTEGER);
@@ -11290,8 +11327,8 @@ mod album_filter_tests {
 
     fn fixture() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE albums(id INTEGER PRIMARY KEY, path TEXT, file_types INTEGER, small_image_filter INTEGER, excluded_folders TEXT);
-            INSERT INTO albums VALUES(1, '/photos', 7, 160, '[\"Exports\",\"100%_done\",\"客户\"]'), (2, '/other', 7, 0, '[]');
+        conn.execute_batch("CREATE TABLE albums(id INTEGER PRIMARY KEY, path TEXT, file_types INTEGER, small_image_filter INTEGER, excluded_folders TEXT, folder_rules TEXT NOT NULL DEFAULT '[]');
+            INSERT INTO albums(id,path,file_types,small_image_filter,excluded_folders) VALUES(1, '/photos', 7, 160, '[\"Exports\",\"100%_done\",\"客户\"]'), (2, '/other', 7, 0, '[]');
             CREATE TABLE afolders(id INTEGER PRIMARY KEY, album_id INTEGER, path TEXT);
             INSERT INTO afolders VALUES(1,1,'/photos'),(2,1,'/photos/Exports/nested'),(3,1,'/photos/Exports-old'),
                 (4,1,'/photos/Other/Exports'),(5,1,'/photos/100%_done'),(6,1,'/photos/100XXdone'),
@@ -11595,6 +11632,115 @@ mod album_filter_tests {
         assert!(Album::edit(1,"name","",7,200,&[]).is_err());
         for path in ["", ".", "..", "../sibling", "parent/child", "parent\\child", "/absolute"] {
             assert!(Album::edit(1,"name","",7,0,&[path.into()]).is_err());
+        }
+    }
+
+    #[test]
+    fn nested_selection_matches_disk_rules_for_all_queries_and_windows_separators() {
+        use crate::t_album_scope::{FolderRule, FolderSelection};
+        let conn = fixture();
+        conn.execute("UPDATE albums SET small_image_filter=0 WHERE id=1", []).unwrap();
+        let original = conn.prepare("SELECT id,path FROM afolders WHERE album_id=1 ORDER BY id").unwrap()
+            .query_map([], |row| Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?))).unwrap()
+            .collect::<Result<Vec<_>,_>>().unwrap();
+        for rules in [
+            vec![FolderRule { path:"".into(), included:false }, FolderRule { path:"Exports/nested".into(), included:true }, FolderRule { path:"客户".into(), included:true }],
+            vec![FolderRule { path:"".into(), included:true }, FolderRule { path:"Other".into(), included:false }, FolderRule { path:"Other/Exports".into(), included:true }, FolderRule { path:"100%_done".into(), included:false }],
+            vec![FolderRule { path:"".into(), included:false }],
+        ] {
+            let selection = FolderSelection::new(&rules).unwrap();
+            conn.execute("UPDATE albums SET folder_rules=?1 WHERE id=1", [serde_json::to_string(&selection.rules).unwrap()]).unwrap();
+            for (base, separator) in [("/photos", "/"), ("/photos/", "/"), ("C:\\photos", "\\"), ("C:\\", "\\")] {
+                conn.execute("UPDATE albums SET path=?1 WHERE id=1", [base]).unwrap();
+                for (id,path) in &original {
+                    let relative = path.strip_prefix("/photos").unwrap().trim_start_matches('/');
+                    let mapped = if relative.is_empty() { base.to_string() }
+                        else { format!("{}{separator}{}",base.trim_end_matches(['/', '\\']),relative.replace('/', separator)) };
+                    conn.execute("UPDATE afolders SET path=?1 WHERE id=?2", params![mapped,id]).unwrap();
+                }
+                let sql = format!("SELECT b.id,({}) FROM afolders b JOIN albums c ON c.id=b.album_id WHERE c.id=1 ORDER BY b.id",
+                    AFile::album_folder_excluded_predicate("b", "c"));
+                let actual = conn.prepare(&sql).unwrap().query_map([], |row| Ok((row.get::<_,i64>(0)?,row.get::<_,bool>(1)?))).unwrap()
+                    .collect::<Result<Vec<_>,_>>().unwrap();
+                for ((_,path),(id,excluded)) in original.iter().zip(actual) {
+                    let relative = path.strip_prefix("/photos").unwrap().trim_start_matches('/');
+                    assert_eq!(!excluded, selection.includes_relative(relative), "folder {id}: {base}/{relative}");
+                }
+                let ids = visible(&conn); // Bulk, single-folder and joined queries must agree.
+                assert!(ids.contains(&12), "another album remains visible");
+                assert_eq!(ids.contains(&6), selection.includes_relative("Exports/nested"));
+                assert_eq!(ids.contains(&8), selection.includes_relative("Other/Exports"));
+                assert_eq!(ids.contains(&9), selection.includes_relative("100%_done"));
+            }
+        }
+    }
+
+    #[test]
+    fn editing_legacy_selection_without_changing_its_meaning_keeps_indexed_state() {
+        use crate::t_album_scope::FolderSelection;
+        let mut conn = fixture();
+        let selection = FolderSelection::from_saved(&[], &["Exports".into(), "100%_done".into(), "客户".into()]);
+        Album::save_filters_on(&mut conn,1,"Renamed","Description",7,160,&[],&selection.rules).unwrap();
+        assert_eq!(conn.query_row("SELECT indexed FROM albums WHERE id=1", [], |row| row.get::<_,i64>(0)).unwrap(),10);
+        assert_eq!(visible(&conn), vec![2,3,4,5,7,8,10,12,13,15]);
+    }
+
+    #[test]
+    fn deselecting_a_branch_and_reincluding_it_keeps_metadata_and_file_ids() {
+        use crate::t_album_scope::FolderRule;
+        let mut conn = fixture();
+        Album::save_filters_on(&mut conn,1,"Album","",7,0,&[],&[
+            FolderRule { path:"".into(), included:false }, FolderRule { path:"Exports/nested".into(), included:true },
+        ]).unwrap();
+        assert_eq!(visible(&conn), vec![6,12]);
+        conn.execute(&format!("DELETE FROM afiles AS a WHERE folder_id IN (SELECT id FROM afolders WHERE album_id=1)
+            AND last_scan_time < 1 AND {}", AFile::album_scan_predicate("a")), []).unwrap();
+        assert_eq!(conn.query_row("SELECT rating FROM afiles WHERE id=2", [], |row| row.get::<_,i64>(0)).unwrap(),5);
+        Album::save_filters_on(&mut conn,1,"Album","",7,0,&[],&[FolderRule { path:"".into(), included:true }]).unwrap();
+        let restored = visible(&conn);
+        assert!(restored.contains(&2));
+        assert!(restored.contains(&13));
+        assert!(!restored.contains(&6)); // Only an included file missing from that scan was swept.
+    }
+
+    #[test]
+    fn a_missing_parent_never_cascades_into_an_unselected_child() {
+        struct DbFixture(PathBuf, Option<String>);
+        impl Drop for DbFixture {
+            fn drop(&mut self) {
+                TEST_DB_PATH.with(|path| path.replace(self.1.take()));
+                for suffix in ["", "-wal", "-shm"] {
+                    let mut path = self.0.as_os_str().to_os_string();
+                    path.push(suffix);
+                    let _ = fs::remove_file(PathBuf::from(path));
+                }
+            }
+        }
+        let path = std::env::temp_dir().join(format!("lapphoto-nested-sweep-{}.db",uuid::Uuid::new_v4()));
+        let previous = TEST_DB_PATH.with(|test| test.replace(Some(path.to_string_lossy().into_owned())));
+        let _fixture = DbFixture(path, previous);
+        create_db_internal().unwrap();
+        let conn = open_conn().unwrap();
+        let root = std::env::temp_dir().join("lapphoto-selection-photos");
+        conn.execute("INSERT INTO albums(id,name,path,folder_rules) VALUES(1,'Photos',?1,?2)", params![root.to_string_lossy(),
+            r#"[{"path":"","included":true},{"path":"Holidays/Private","included":false}]"#]).unwrap();
+        for direct_refresh in [false,true] {
+            conn.execute_batch("DELETE FROM afiles; DELETE FROM afolders;").unwrap();
+            for (id,relative) in [(1,""),(2,"Holidays"),(3,"Holidays/Selected"),(4,"Holidays/Private")] {
+                conn.execute("INSERT INTO afolders(id,album_id,name,path) VALUES(?1,1,'folder',?2)",params![id,root.join(relative).to_string_lossy()]).unwrap();
+            }
+            conn.execute_batch("INSERT INTO afiles(id,folder_id,name,size,file_type,rating,comments)
+                VALUES(1,3,'missing.jpg',3,1,2,'Selected'),(2,4,'retained.jpg',3,1,5,'Keep this metadata');").unwrap();
+            if direct_refresh {
+                AFolder::delete_unseen_direct_children(1,&root.to_string_lossy(),&HashSet::new()).unwrap();
+            } else {
+                AFolder::delete_unseen_in_album(1,&[FolderSubfolderState {
+                    path:root.to_string_lossy().into_owned(),created_at:None,modified_at:None,inode:None,has_subfolders:false,
+                }]).unwrap();
+            }
+            assert_eq!(conn.query_row("SELECT COUNT(*) FROM afolders WHERE id IN (2,4)",[],|row|row.get::<_,i64>(0)).unwrap(),2);
+            assert_eq!(conn.query_row("SELECT rating,comments FROM afiles WHERE id=2",[],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?))).unwrap(),(5,"Keep this metadata".into()));
+            assert_eq!(conn.query_row("SELECT COUNT(*) FROM afiles WHERE id=1",[],|row|row.get::<_,i64>(0)).unwrap(),0);
         }
     }
 }
@@ -12332,7 +12478,7 @@ mod location_group_tests {
             "CREATE TABLE albums (id INTEGER PRIMARY KEY, path TEXT,
                 file_types INTEGER NOT NULL DEFAULT 7,
                 small_image_filter INTEGER NOT NULL DEFAULT 0,
-                excluded_folders TEXT NOT NULL DEFAULT '[]');
+                excluded_folders TEXT NOT NULL DEFAULT '[]', folder_rules TEXT NOT NULL DEFAULT '[]');
              CREATE TABLE afolders (id INTEGER PRIMARY KEY, album_id INTEGER, path TEXT,
                 is_excluded_from_search INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE afiles (id INTEGER PRIMARY KEY, folder_id INTEGER, file_type INTEGER,
@@ -12458,8 +12604,8 @@ mod multi_tag_filter_tests {
     #[test]
     fn all_any_empty_and_subtree_filters() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE albums(id INTEGER PRIMARY KEY, path TEXT, file_types INTEGER, small_image_filter INTEGER, excluded_folders TEXT);
-            INSERT INTO albums VALUES(1,'/',7,NULL,'[]');
+        conn.execute_batch("CREATE TABLE albums(id INTEGER PRIMARY KEY, path TEXT, file_types INTEGER, small_image_filter INTEGER, excluded_folders TEXT, folder_rules TEXT NOT NULL DEFAULT '[]');
+            INSERT INTO albums(id,path,file_types,small_image_filter,excluded_folders) VALUES(1,'/',7,NULL,'[]');
             CREATE TABLE afolders(id INTEGER PRIMARY KEY, album_id INTEGER, path TEXT, is_excluded_from_search INTEGER);
             INSERT INTO afolders VALUES(1,1,'/photos',0);
             CREATE TABLE afiles(id INTEGER PRIMARY KEY, folder_id INTEGER, live_photo_video_id INTEGER, width INTEGER, height INTEGER, file_type INTEGER);

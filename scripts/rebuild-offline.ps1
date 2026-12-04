@@ -50,6 +50,12 @@ try {
 } finally { Pop-Location }
 Push-Location $Destination
 try {
+    # ort-sys copies DLLs here before Cargo has necessarily created these folders.
+    foreach ($profileFolder in @('release', 'release\build')) {
+        foreach ($copyFolder in @('examples', 'deps')) {
+            New-Item -ItemType Directory -Path (Join-Path $Destination "src-tauri\target\$profileFolder\$copyFolder") -Force | Out-Null
+        }
+    }
     & cargo build --offline --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
     if ($LASTEXITCODE -ne 0) { throw 'Native release build failed.' }
     Write-Output (Join-Path $Destination 'src-tauri\target\release\LapPhoto.exe')

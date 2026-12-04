@@ -451,8 +451,8 @@ export async function addAlbum(folderPath, name, description, filters) {
     return null;
   }
   try {
-    const { fileTypes, smallImageFilter, excludedFolders } = filters;
-    const newAlbum = await invoke('add_album', { folderPath, name, description, fileTypes, smallImageFilter, excludedFolders });
+    const { fileTypes, smallImageFilter, excludedFolders, folderRules } = filters;
+    const newAlbum = await invoke('add_album', { folderPath, name, description, fileTypes, smallImageFilter, excludedFolders, folderRules });
     console.log('add_album', newAlbum);
     if(newAlbum) {
       return {
@@ -470,8 +470,8 @@ export async function addAlbum(folderPath, name, description, filters) {
 // edit an album's profile
 export async function editAlbum(albumId, newName, newDescription, filters) {
   try {
-    const { fileTypes, smallImageFilter, excludedFolders } = filters;
-    const album = await invoke('edit_album', { id: albumId, name: newName, description: newDescription, fileTypes, smallImageFilter, excludedFolders });
+    const { fileTypes, smallImageFilter, excludedFolders, folderRules } = filters;
+    const album = await invoke('edit_album', { id: albumId, name: newName, description: newDescription, fileTypes, smallImageFilter, excludedFolders, folderRules });
     console.log('edit_album', album);
     if (album) {
       return album;
@@ -666,8 +666,8 @@ export async function expandFinalFolder(rootFolder, finalPath) {
 // recurse all files under the path(include all sub-folders), and count the number of files
 export async function countFolder(path, filters = {}) {
   try {
-    const { fileTypes, smallImageFilter, excludedFolders } = filters;
-    const result = await invoke('count_folder', { path, fileTypes, smallImageFilter, excludedFolders });
+    const { fileTypes, smallImageFilter, excludedFolders, folderRules } = filters;
+    const result = await invoke('count_folder', { path, fileTypes, smallImageFilter, excludedFolders, folderRules });
     if(result) {
       return result;
     };
@@ -2279,8 +2279,8 @@ export async function getPersonThumbnail(personId) {
   return null;
 }
 
-export async function listAlbumSubfolders(path) {
-  return invoke('list_album_subfolders', { path });
+export async function listAlbumSubfolders(path, relativePath = '') {
+  return invoke('list_album_subfolders', { path, relativePath });
 }
 
 // xmp sidecars

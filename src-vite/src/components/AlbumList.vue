@@ -311,6 +311,7 @@
 </template>
 
 <script setup lang="ts">
+import { folderRulesForAlbum, type FolderRule } from '@/common/folderSelection';
 
 import { applyAlbumAccess } from '@/common/albumRecovery';
 import { useToast } from '@/common/toast';
@@ -1072,6 +1073,7 @@ onMounted( async () => {
         album.file_types = updatedAlbum.file_types;
         album.small_image_filter = updatedAlbum.small_image_filter;
         album.excluded_folders = updatedAlbum.excluded_folders;
+        album.folder_rules = updatedAlbum.folder_rules;
         album.is_accessible = updatedAlbum.is_accessible ?? album.is_accessible;
         album.total = updatedAlbum.total;
         album.cover_file_id = updatedAlbum.cover_file_id;
@@ -1229,7 +1231,7 @@ const handleRootRenamed = (payload: { albumId: number; newPath: string }) => {
 };
 
 async function createAndIndexAlbum(path: string, name: string, description: string,
-  filters: { fileTypes: number; smallImageFilter: number; excludedFolders: string[] }) {
+  filters: { fileTypes: number; smallImageFilter: number; excludedFolders: string[]; folderRules?: FolderRule[] }) {
   const libraryId = libConfig._libraryId;
   const album = await addAlbum(path, name, description, filters);
   if (!album) throw new Error('Could not create album');
@@ -1245,7 +1247,7 @@ async function createAndIndexAlbum(path: string, name: string, description: stri
 
 /// edit album information or add new album
 const clickEditAlbum = async (folderPathParam: string, newName: string, newDescription: string, isNew: boolean,
-  filters: { fileTypes: number; smallImageFilter: number; excludedFolders: string[] }, filtersChanged: boolean) => {
+  filters: { fileTypes: number; smallImageFilter: number; excludedFolders: string[]; folderRules?: FolderRule[] }, filtersChanged: boolean) => {
   if (albumEditBusy.value) return;
   albumEditBusy.value = true;
   let interruptedScan: { id: number; libraryId: string; position: number; status: number; paused: boolean } | null = null;
@@ -1257,7 +1259,7 @@ const clickEditAlbum = async (folderPathParam: string, newName: string, newDescr
       const current = editingAlbum.value;
       const scopeChanged = current?.file_types !== filters.fileTypes
         || Number(current?.small_image_filter || 0) !== filters.smallImageFilter
-        || JSON.stringify([...(current?.excluded_folders || [])].sort()) !== JSON.stringify(filters.excludedFolders);
+        || JSON.stringify(folderRulesForAlbum(current)) !== JSON.stringify(folderRulesForAlbum({ folder_rules: filters.folderRules, excluded_folders: filters.excludedFolders }));
       if (scopeChanged) {
         const id = editingAlbumId.value;
         const position = getAlbumQueueIndex(id, libConfig.index.albumQueue as any[]);
@@ -1270,7 +1272,7 @@ const clickEditAlbum = async (folderPathParam: string, newName: string, newDescr
       const result = await editAlbum(editingAlbumId.value, newName, newDescription, filters);
       if (!result) throw new Error('Could not save album');
       if (current) Object.assign(current, { name: newName, description: newDescription,
-        file_types: filters.fileTypes, small_image_filter: filters.smallImageFilter, excluded_folders: filters.excludedFolders });
+        file_types: filters.fileTypes, small_image_filter: filters.smallImageFilter, excluded_folders: filters.excludedFolders, folder_rules: filters.folderRules || [] });
       if (scopeChanged && current && selection.albumId.value === current.id) clickAlbum(current);
       showAlbumEdit.value = false;
       await tauriEmit('album-updated', { albumId: editingAlbumId.value, name: newName, description: newDescription, filtersChanged });

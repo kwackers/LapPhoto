@@ -6,6 +6,14 @@ This fork uses its own application identity (`io.github.kwackers.lapphoto`). Aut
 
 Downloaded AI weights, executable recovery packages and personal library backups are **not included in this public source repository**. InsightFace pretrained weights have separate non-commercial research restrictions; the GPL licence on this source does not grant additional rights to those models. See [third-party notices](THIRD_PARTY_NOTICES.txt) and [recovery and build notes](scripts/README.md).
 
+### Add a large collection in stages
+
+Choose the collection's top folder, such as `Photos`, as one album root. Before saving, open **Folders & filters**, choose **Clear selection**, expand the folder tree, and tick the holidays or other subfolders to include. Use **Save & Update** when adding more folders later.
+
+A checked folder includes its files and subfolders; a dash means only part of its tree is included. New folders inherit their parent's selection. Unselected branches are skipped during indexing and hidden from searches, while existing catalogue metadata is retained for later inclusion. Older first-level exclusions keep their existing meaning.
+
+Album roots cannot overlap within one library. If a holiday is already a separate album, adding its `Photos` parent requires a fresh library or consolidating those existing albums first.
+
 ---
 
 <div align="center">
