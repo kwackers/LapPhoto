@@ -141,7 +141,7 @@ pub const AI_TOKENIZER: &str = "tokenizer.json";
 
 // models
 pub const DETECTION_MODEL: &str = "det_500m.onnx"; // RetinaFace
-pub const EMBEDDING_MODEL: &str = "w600k_mbf.onnx"; // MobileFaceNet
+pub const EMBEDDING_MODEL: &str = "w600k_r50.onnx"; // ArcFace ResNet50
 
 // Quality thresholds - Recommended Values
 pub const MIN_CONFIDENCE: f32 = 0.65; // 0.6-0.7 is standard. 0.65 balances precision/recall.

@@ -4938,14 +4938,107 @@ pub fn get_persons_page(request: PersonPageRequest) -> Result<PersonPage, String
 
 /// rename a person
 #[tauri::command]
-pub fn rename_person(person_id: i64, name: String) -> Result<usize, String> {
-    Person::rename(person_id, &name).map_err(|e| format!("Error while renaming person: {}", e))
+pub fn rename_person(
+    person_id: i64, name: String, library_id: String, allow_duplicate: bool,
+    status_state: State<t_face::FaceIndexingStatus>,
+) -> Result<crate::t_person_groups::RenameResult, String> {
+    with_current_library(&library_id, || {
+        let running = status_state.0.lock().map_err(|e| e.to_string())?;
+        if *running { return Err("Wait for face indexing to finish before renaming people.".into()); }
+        let mut conn = t_sqlite::open_conn()?;
+        crate::t_person_groups::rename(&mut conn, person_id, &name, allow_duplicate)
+    })
+}
+
+/// Merge two user-selected groups, retaining the existing person's name and identity.
+#[tauri::command]
+pub fn merge_persons(
+    source_id: i64, target_id: i64, expected_name: String, library_id: String,
+    app_handle: tauri::AppHandle,
+    status_state: State<t_face::FaceIndexingStatus>,
+) -> Result<Person, String> {
+    with_current_library(&library_id, || {
+        let running = status_state.0.lock().map_err(|e| e.to_string())?;
+        if *running { return Err("Wait for face indexing to finish before merging people.".into()); }
+        let mut conn = t_sqlite::open_conn()?;
+        let result=crate::t_person_groups::merge(&mut conn, source_id, target_id, &expected_name)?;
+        let _=app_handle.emit("faces-changed",serde_json::json!({"library_id":library_id,"file_ids":[]}));
+        Ok(result)
+    })
 }
 
 /// delete a person
 #[tauri::command]
 pub fn delete_person(person_id: i64) -> Result<usize, String> {
     Person::delete(person_id).map_err(|e| format!("Error while deleting person: {}", e))
+}
+
+#[tauri::command]
+pub async fn get_face_review(library_id:String,request:crate::t_face_review::ReviewRequest)->Result<crate::t_face_review::ReviewPage,String>{
+    tauri::async_runtime::spawn_blocking(move||with_current_library(&library_id,||{
+        let conn=t_sqlite::open_conn()?;
+        crate::t_face_review::page(&conn,&request)
+    })).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_face_review_thumbnail(library_id:String,face_id:i64)->Result<Option<String>,String>{
+    tauri::async_runtime::spawn_blocking(move||with_current_library(&library_id,||{
+        let conn=t_sqlite::open_conn()?;
+        crate::t_face_review::thumbnail(&conn,face_id)
+    })).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_face_photo_context(library_id:String,face_id:i64)->Result<crate::t_face_review::FacePhotoContext,String>{
+    tauri::async_runtime::spawn_blocking(move||with_current_library(&library_id,||{
+        let conn=t_sqlite::open_conn()?;
+        crate::t_face_review::photo_context(&conn,face_id)
+    })).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_face_person_targets(library_id:String,search:String)->Result<Vec<Person>,String>{
+    tauri::async_runtime::spawn_blocking(move||with_current_library(&library_id,||{
+        let conn=t_sqlite::open_conn()?;
+        crate::t_face_review::targets(&conn,&search)
+    })).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn edit_faces(app_handle:tauri::AppHandle,library_id:String,edits:Vec<crate::t_face_review::FaceEdit>,
+    status_state:State<'_,t_face::FaceIndexingStatus>)->Result<(),String>{
+    let status=status_state.0.clone();
+    tauri::async_runtime::spawn_blocking(move||with_current_library(&library_id,||{
+        let running=status.lock().map_err(|e|e.to_string())?;
+        if *running{return Err("Wait for face indexing to finish before correcting faces.".into());}
+        let mut conn=t_sqlite::open_conn()?;
+        let files=crate::t_face_review::edit(&mut conn,&edits)?;
+        let _=app_handle.emit("faces-changed",serde_json::json!({"library_id":library_id,"file_ids":files}));
+        Ok(())
+    })).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_latest_person_merge(library_id:String)->Result<Option<crate::t_person_merge_history::MergeUndo>,String>{
+    tauri::async_runtime::spawn_blocking(move||with_current_library(&library_id,||{
+        let conn=t_sqlite::open_conn()?;
+        crate::t_person_merge_history::latest(&conn)
+    })).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn undo_person_merge(app_handle:tauri::AppHandle,library_id:String,merge_id:i64,
+    status_state:State<'_,t_face::FaceIndexingStatus>)->Result<Person,String>{
+    let status=status_state.0.clone();
+    tauri::async_runtime::spawn_blocking(move||with_current_library(&library_id,||{
+        let running=status.lock().map_err(|e|e.to_string())?;
+        if *running{return Err("Wait for face indexing to finish before undoing a merge.".into());}
+        let mut conn=t_sqlite::open_conn()?;
+        let result=crate::t_person_merge_history::undo(&mut conn,merge_id)?;
+        let _=app_handle.emit("faces-changed",serde_json::json!({"library_id":library_id,"file_ids":[]}));
+        Ok(result)
+    })).await.map_err(|e|e.to_string())?
 }
 
 /// get faces for a file

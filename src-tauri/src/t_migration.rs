@@ -194,6 +194,26 @@ fn get_migrations() -> Vec<Migration> {
             description: "Track first library insertion time",
             sql: "",
         },
+        Migration {
+            version: 26,
+            description: "Preserve named and merged people during face indexing",
+            sql: "",
+        },
+        Migration {
+            version: 27,
+            description: "Remember individual face confirmations and rejected matches",
+            sql: "",
+        },
+        Migration {
+            version: 28,
+            description: "Keep undo history for person merges",
+            sql: "",
+        },
+        Migration {
+            version: 29,
+            description: "Keep smart-album person references valid through merge and undo",
+            sql: "",
+        },
     ]
 }
 
@@ -584,6 +604,18 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
                 tx.pragma_update(None, "user_version", migration.version)
                     .map_err(|e| e.to_string())?;
                 tx.commit().map_err(|e| e.to_string())?;
+            } else if migration.version == 26 {
+                migrate_person_groups(conn)?;
+            } else if migration.version == 27 {
+                migrate_face_review(conn)?;
+            } else if migration.version == 28 {
+                migrate_person_merge_history(conn)?;
+            } else if migration.version == 29 {
+                migrate_person_merge_history(conn)?;
+                conn.execute_batch("INSERT OR REPLACE INTO person_merge_aliases(source_id,target_id,merge_id)
+                    SELECT CAST(json_extract(payload,'$.source.id') AS INTEGER),target_id,id
+                    FROM person_merge_history WHERE undone=0 AND json_valid(payload) ORDER BY id;")
+                    .map_err(|e|e.to_string())?;
             } else if migration.version == 21 {
                 migrate_tag_tree(conn)?;
             } else if !migration.sql.trim().is_empty() {
@@ -609,6 +641,62 @@ pub fn check_and_migrate(conn: &Connection) -> Result<(), String> {
 }
 
 // Idempotent and atomic, including when a previous migration run was interrupted.
+pub(crate) fn migrate_person_groups(conn: &Connection) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS persons (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, cover_face_id INTEGER,
+        thumbnail BLOB, created_at INTEGER, is_manual INTEGER NOT NULL DEFAULT 0
+    )").map_err(|e| e.to_string())?;
+    if !table_has_column(&tx, "persons", "is_manual")? {
+        tx.execute("ALTER TABLE persons ADD COLUMN is_manual INTEGER NOT NULL DEFAULT 0", [])
+            .map_err(|e| e.to_string())?;
+    }
+    // Preserve names already entered before this feature. Generated names are exactly Person N.
+    tx.execute("UPDATE persons SET is_manual=1 WHERE length(trim(COALESCE(name,'')))>0
+        AND NOT (name GLOB 'Person [0-9]*' AND substr(name,8) NOT GLOB '*[^0-9]*')", [])
+        .map_err(|e| e.to_string())?;
+    tx.pragma_update(None, "user_version", 26).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+// Idempotent and atomic, including when a previous migration run was interrupted.
+pub(crate) fn migrate_face_review(conn: &Connection) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS faces (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, file_id INTEGER NOT NULL, bbox TEXT, embedding BLOB,
+        person_id INTEGER REFERENCES persons(id) ON DELETE SET NULL, created_at INTEGER
+    );").map_err(|e| e.to_string())?;
+    for (column, definition) in [("confirmed", "INTEGER NOT NULL DEFAULT 0"),
+        ("review_revision", "INTEGER NOT NULL DEFAULT 0"), ("last_merge_id", "INTEGER")] {
+        if !table_has_column(&tx, "faces", column)? {
+            tx.execute(&format!("ALTER TABLE faces ADD COLUMN {column} {definition}"), [])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS face_rejections (
+        face_id INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+        person_id INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+        last_merge_id INTEGER, PRIMARY KEY(face_id,person_id)
+    ); CREATE INDEX IF NOT EXISTS idx_faces_confirmed ON faces(confirmed,person_id);")
+        .map_err(|e| e.to_string())?;
+    tx.execute("UPDATE faces SET confirmed=1 WHERE person_id IN (SELECT id FROM persons WHERE is_manual=1)", [])
+        .map_err(|e| e.to_string())?;
+    tx.pragma_update(None, "user_version", 27).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+pub(crate) fn migrate_person_merge_history(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS person_merge_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, target_id INTEGER NOT NULL,
+        source_name TEXT NOT NULL, target_name TEXT NOT NULL, payload TEXT NOT NULL,
+        created_at INTEGER NOT NULL, undone INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS person_merge_aliases (
+        source_id INTEGER PRIMARY KEY, target_id INTEGER NOT NULL,
+        merge_id INTEGER NOT NULL REFERENCES person_merge_history(id) ON DELETE CASCADE
+    );").map_err(|e|e.to_string())
+}
+
 pub(crate) fn migrate_tag_groups(conn: &Connection) -> Result<(), String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS atag_groups (
@@ -724,11 +812,11 @@ mod album_filter_migration_tests {
         assert!(!has_exclusion_index(&conn));
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 25);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 29);
         // Running again changes nothing.
         check_and_migrate(&conn).unwrap();
         assert!(has_exclusion_index(&conn));
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 25);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 29);
     }
 
     #[test]
@@ -790,7 +878,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=17;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(),25);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(),29);
     }
 
     #[test]
@@ -805,7 +893,7 @@ mod album_filter_migration_tests {
         // Simulate migration completing before the version was persisted.
         conn.execute_batch("PRAGMA user_version=18;").unwrap();
         check_and_migrate(&conn).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 25);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap(), 29);
     }
 
     #[test]
@@ -820,7 +908,7 @@ mod album_filter_migration_tests {
         conn.execute_batch("UPDATE afiles SET e_title='Existing'; PRAGMA user_version=21;").unwrap();
         check_and_migrate(&conn).unwrap();
         assert_eq!(conn.query_row("SELECT e_title FROM afiles", [], |r| r.get::<_,String>(0)).unwrap(), "Existing");
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 25);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i32>(0)).unwrap(), 29);
     }
 }
 

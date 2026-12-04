@@ -113,8 +113,8 @@
               maxlength="255"
               class="input px-1 flex-1 focus:border text-base"
               v-model="person.name"
-              @keydown.enter="handleRenamePerson"
-              @keydown.esc="cancelRenamePerson"
+              @keydown.enter.stop.prevent="handleRenamePerson"
+              @keydown.esc.stop.prevent="cancelRenamePerson"
               @blur="handleRenamePerson"
             />
             <template v-else>
@@ -166,6 +166,13 @@
 
   </div>
 
+  <FaceReviewDialog v-if="faceReview" :person="faceReview.person" :suggestions="faceReview.suggestions"
+    @close="faceReview = null" @changed="loadPersons(true, true)" />
+  <MessageBox v-if="undoMerge && lastMerge" :title="$t('face_review.undo_title')"
+    :message="$t('face_review.undo_message', { source: lastMerge.source_name, target: lastMerge.target_name }) + (lastMerge.blocked_reason ? '\n\n' + lastMerge.blocked_reason : '')"
+    :OkText="$t('face_review.undo')" :cancelText="$t('msgbox.cancel')" :focusCancel="true"
+    :isLoading="undoSaving" :okDisabled="!lastMerge.can_undo" @ok="confirmUndoMerge" @cancel="undoMerge = false" />
+
   <!-- Delete person confirmation -->
   <MessageBox
     v-if="showDeletePersonMsgbox"
@@ -177,6 +184,36 @@
     @ok="clickDeletePerson"
     @cancel="showDeletePersonMsgbox = false"
   />
+
+  <MessageBox
+    v-if="renameState.pending"
+    :title="$t('msgbox.merge_person.title')"
+    :message="$t('msgbox.merge_person.content', { person: renameState.pending.name })"
+    :OkText="$t('msgbox.merge_person.ok')"
+    :thirdText="$t('msgbox.merge_person.keep_separate')"
+    :cancelText="$t('msgbox.cancel')"
+    :isLoading="renameState.busy"
+    :focusCancel="true"
+    @ok="personRename.confirm(true)"
+    @third="personRename.confirm(false)"
+    @cancel="personRename.cancel"
+  >
+    <div class="mt-3 max-h-64 overflow-y-auto space-y-2">
+      <label v-for="match in renameState.pending.matches" :key="match.id"
+        class="flex items-center gap-3 p-2 rounded-box bg-base-200 cursor-pointer">
+        <input v-if="renameState.pending.matches.length > 1" v-model="renameState.targetId"
+          type="radio" name="merge-person-target" :value="match.id" :disabled="renameState.busy" class="radio radio-sm" />
+        <img v-if="match.thumbnail" :src="'data:image/jpeg;base64,' + match.thumbnail"
+          alt="" class="w-10 h-10 rounded-full object-cover" />
+        <IconPerson v-else class="w-10 h-10 text-base-content/30" />
+        <div>
+          <div class="text-sm font-semibold">{{ match.name }}</div>
+          <div class="text-xs text-base-content/60">{{ $t('msgbox.merge_person.photos', { count: match.count || 0 }) }}</div>
+        </div>
+      </label>
+    </div>
+    <p class="mt-3 text-xs text-base-content/60">{{ $t('msgbox.merge_person.explanation') }}</p>
+  </MessageBox>
 
   <!-- Reset faces confirmation -->
   <MessageBox
@@ -205,11 +242,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed, nextTick, watch } from 'vue';
+import { ref, reactive, onMounted, onUnmounted, computed, nextTick, watch } from 'vue';
+import { listen } from '@tauri-apps/api/event';
+import FaceReviewDialog from '@/components/FaceReviewDialog.vue';
 import { useI18n } from 'vue-i18n';
 import { config, libConfig } from '@/common/config';
-import { getPersonsPage, renamePerson, deletePerson, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats } from '@/common/api';
+import { getPersonsPage, renamePerson, mergePersons, getLatestPersonMerge, undoPersonMerge, deletePerson, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats } from '@/common/api';
+import { createPersonRename, type PersonRenameState } from '@/common/personRename';
 import { useLibraryChangeRefresh } from '@/composables/useLibraryChangeRefresh';
+import { useToast } from '@/common/toast';
 import { SIDEBAR, PERSON_PAGE_SIZE } from '@/common/constants';
 import { 
   IconPerson, 
@@ -233,6 +274,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['editDataChanged']);
+const toast = useToast();
 
 /// i18n
 const { locale, messages } = useI18n();
@@ -243,6 +285,10 @@ const allPersons = ref<any[]>([]);
 const selectedPerson = ref<any>(null);
 const isRenamingPerson = ref(false);
 const originalPersonName = ref('');
+const faceReview = ref<{ person: { id: number; name: string }; suggestions: boolean } | null>(null);
+const lastMerge = ref<any>(null);
+const undoMerge = ref(false);
+const undoSaving = ref(false);
 const personInputRef = ref<HTMLInputElement[]>([]);
 const isIndexing = ref(false);
 const indexProgress = ref({
@@ -271,8 +317,22 @@ const personSearchDisabled = computed(
 );
 
 let personLoadRequest = 0;
+let mergeHistoryRequest = 0;
 let personSearchTimer: ReturnType<typeof setTimeout> | null = null;
 let isPersonMounted = true;
+const renameState = reactive<PersonRenameState>({ busy: false, pending: null, targetId: null });
+const personRename = createPersonRename(renameState, {
+  libraryId: () => libConfig._libraryId,
+  rename: renamePerson,
+  merge: mergePersons,
+  error: message => toast.error(message),
+  saved: async person => {
+    if (!isPersonMounted) return;
+    selectPerson(person);
+    await loadPersons();
+    emit('editDataChanged');
+  },
+});
 
 function handlePersonContextMenu(person: any, event: MouseEvent) {
   selectPerson(person);
@@ -287,6 +347,7 @@ const betaTooltipStyle = ref<Record<string, string>>({});
 let unlistenProgress: (() => void) | null = null;
 let unlistenFinished: (() => void) | null = null;
 let unlistenCluster: (() => void) | null = null;
+let unlistenFacesChanged: (() => void) | null = null;
 
 const sortedPersons = computed(() => allPersons.value);
 
@@ -312,6 +373,9 @@ const clusterProgressText = computed(() => {
 });
 
 const personPanelMenuItems = computed(() => [
+  { label: t('face_review.undo_merge'), icon: IconUpdate, disabled: !lastMerge.value || isIndexing.value || undoSaving.value,
+    action: () => { undoMerge.value = true; } },
+  { label: '-', action: null },
   {
     label: localeMsg.value.menu.person.index_faces,
     icon: IconUpdate,
@@ -334,8 +398,18 @@ const showResetFacesMsgbox = ref(false);
 // more menuitems
 const getMoreMenuItems = () => [
   {
+    label: t('face_review.review_faces'), icon: IconPerson, disabled: isIndexing.value || renameState.busy,
+    action: () => { if (selectedPerson.value) faceReview.value = { person: { ...selectedPerson.value }, suggestions: false }; },
+  },
+  {
+    label: t('face_review.review_suggestions'), icon: IconPerson, disabled: isIndexing.value || renameState.busy,
+    action: () => { if (selectedPerson.value) faceReview.value = { person: { ...selectedPerson.value }, suggestions: true }; },
+  },
+  { label: '-', action: null },
+  {
     label: localeMsg.value.menu?.person?.rename || 'Rename',
     icon: IconRename,
+    disabled: renameState.busy || !!renameState.pending || isIndexing.value,
     action: () => {
       isRenamingPerson.value = true;
       originalPersonName.value = selectedPerson.value?.name || '';
@@ -357,6 +431,11 @@ const getMoreMenuItems = () => [
 ];
 
 onMounted(async () => {
+  const stopFaces = await listen<any>('faces-changed', event => {
+    if (event.payload?.library_id === libConfig._libraryId) { void loadPersons(true, true); void loadLastMerge(); }
+  });
+  if (isPersonMounted) unlistenFacesChanged = stopFaces; else stopFaces();
+  void loadLastMerge();
   loadPersons();
   checkFaceStats();
   
@@ -380,6 +459,9 @@ onMounted(async () => {
     isIndexing.value = false;
     indexProgress.value = { current: 0, total: 0, faces_found: 0, phase: 'indexing' };
     clusterProgress.value = { phase: '', current: 0, total: 0 };
+    if (event.payload?.error) {
+      toast.error(String(event.payload.error));
+    }
     loadPersons(); // Reload persons after indexing completes
     checkFaceStats();
   });
@@ -409,11 +491,13 @@ watch(personSearch, () => {
 
 onUnmounted(() => {
   isPersonMounted = false;
+  personRename.invalidate();
   personLoadRequest++;
   if (personSearchTimer) clearTimeout(personSearchTimer);
   if (unlistenProgress) unlistenProgress();
   if (unlistenFinished) unlistenFinished();
   if (unlistenCluster) unlistenCluster();
+  if (unlistenFacesChanged) unlistenFacesChanged();
 });
 
 async function loadPersons(reset = true, validateSelectedPerson = false) {
@@ -454,6 +538,9 @@ async function loadPersons(reset = true, validateSelectedPerson = false) {
       allPersons.value = reset
         ? page.persons
         : [...allPersons.value, ...page.persons];
+      if (selectedPerson.value && !isRenamingPerson.value) {
+        selectedPerson.value = allPersons.value.find(person => person.id === selectedPerson.value.id) || selectedPerson.value;
+      }
       hasMorePersons.value = page.has_more;
       // `total` is the search-filtered visible count, so the header reflects the query.
       allPersonCount.value = page.total;
@@ -490,25 +577,16 @@ function selectPerson(person: any) {
 
 async function handleRenamePerson() {
   if (!isRenamingPerson.value) return;
-
+  const personId = selectedPerson.value?.id;
   const newName = selectedPerson.value?.name?.trim() || '';
-
-  if (newName.length === 0 || newName === originalPersonName.value) {
-    isRenamingPerson.value = false;
-    if (selectedPerson.value) {
-      selectedPerson.value.name = originalPersonName.value;
-    }
-    return;
-  }
-
-  const result = await renamePerson(selectedPerson.value.id, newName);
-  if (result) {
-    isRenamingPerson.value = false;
-    await loadPersons();
-  }
+  // End editing before awaiting: Enter followed by blur must submit only once.
+  cancelRenamePerson();
+  if (!newName || personId == null) return;
+  await personRename.submit(personId, newName);
 }
 
 function cancelRenamePerson() {
+  if (!isRenamingPerson.value) return;
   if (selectedPerson.value) {
     selectedPerson.value.name = originalPersonName.value;
   }
@@ -565,6 +643,7 @@ async function clickIndexFaces() {
   } catch (e) {
     console.error('indexFaces error:', e);
     isIndexing.value = false;
+    toast.error(String(e));
   }
 }
 
@@ -589,6 +668,7 @@ async function onResetFacesConfirm() {
   }
 
   await resetFaces();
+  await loadLastMerge();
   if (personSearch.value) {
     personSearch.value = '';
     await nextTick();
@@ -608,6 +688,12 @@ async function checkFaceStats() {
 }
 
 useLibraryChangeRefresh(() => {
+  faceReview.value = null;
+  undoMerge.value = false;
+  lastMerge.value = null;
+  void loadLastMerge();
+  cancelRenamePerson();
+  personRename.invalidate();
   void loadPersons(true, true);
   void checkFaceStats();
 });
@@ -654,6 +740,31 @@ async function showBetaTooltip() {
 
 function hideBetaTooltip() {
   isBetaTooltipVisible.value = false;
+}
+
+async function loadLastMerge() {
+  const request = ++mergeHistoryRequest;
+  const library = libConfig._libraryId;
+  try {
+    const result = await getLatestPersonMerge(library);
+    if (isPersonMounted && libConfig._libraryId === library && request === mergeHistoryRequest) lastMerge.value = result;
+  } catch (error) { console.error('Failed to read person merge history:', error); }
+}
+
+async function confirmUndoMerge() {
+  if (undoSaving.value || !lastMerge.value?.can_undo) return;
+  const library = libConfig._libraryId;
+  undoSaving.value = true;
+  try {
+    const restored = await undoPersonMerge(library, lastMerge.value.id);
+    if (!isPersonMounted || library !== libConfig._libraryId) return;
+    undoMerge.value = false;
+    selectPerson(restored);
+    await loadPersons(true, true);
+    await loadLastMerge();
+    toast.success(t('face_review.merge_undone'));
+  } catch (error) { if (library === libConfig._libraryId) { toast.error(String(error)); await loadLastMerge(); } }
+  finally { undoSaving.value = false; }
 }
 
 defineExpose({

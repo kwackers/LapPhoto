@@ -93,6 +93,19 @@
               }" />
           </div>
         </div>
+        <!-- A review highlight follows this exact image buffer through zoom, pan and rotation. -->
+        <div v-if="reviewFaceHighlight?.region && reviewFaceHighlight.fileId === fileId && !loadError && index === activeImage && imageFilePath[index] === filePath"
+          class="absolute inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
+          <div :style="{ ...getImageStyle(index), pointerEvents: 'none', filter: 'none' }">
+            <div class="absolute box-border" :data-face-context-highlight="reviewFaceHighlight.faceId"
+              :style="faceHighlightStyle(reviewFaceHighlight.region, scale[index])">
+              <span class="absolute left-0 bottom-full whitespace-nowrap bg-yellow-300 text-gray-950 font-semibold"
+                :style="{ fontSize: `${12 / scale[index]}px`, padding: `${2 / scale[index]}px ${4 / scale[index]}px` }">
+                {{ $t('face_review.selected_face') }}
+              </span>
+            </div>
+          </div>
+        </div>
       </div>
     </TransitionGroup>
 
@@ -220,6 +233,7 @@ import {
   setThumbnailDataUrlInflight,
 } from '@/common/utils';
 import { getFacesForFile, getFileThumbById, getFfmpegBackedImageExtensions } from '@/common/api';
+import { faceHighlightStyle } from '@/common/facePhoto';
 import { RawFace, Face } from '@/common/types';
 import { rawDisplayKey, getRawDisplayOptions, appendRawDisplayParams, type RawPreviewSource, type RawDisplayOptions } from '@/common/rawDisplay';
 import { useI18n } from 'vue-i18n';
@@ -236,6 +250,7 @@ const toast = useToast();
 // Props
 const props = defineProps({
   showAfAreas: { type: Boolean, default: false },
+  reviewFaceHighlight: { type: Object, default: null },
   afAreaFeedbackRequest: { type: Object, default: null },
   originalUnavailable: { type: Boolean, default: false },
   filePath: {
@@ -395,7 +410,7 @@ const mouseDragNavTriggered = ref(false);
 
 const faces = ref<any[]>([]); // Store faces for the current image
 const showFaceOverlay = computed(() =>
-  config.settings.face.enabled && config.main.sidebarIndex === SIDEBAR.PERSON
+  !props.reviewFaceHighlight && config.settings.face.enabled && config.main.sidebarIndex === SIDEBAR.PERSON
 );
 
 let animationFrameId: number | null = null;
@@ -1616,7 +1631,7 @@ watch(displayThumbnailSrc, async (newThumbSrc) => {
 // watch fileId / face toggle changes to fetch faces
 watch(() => [props.fileId, config.settings.face.enabled], async ([newFileId, faceEnabled]) => {
   faces.value = []; // Clear previous faces
-  if (faceEnabled && newFileId) {
+  if (faceEnabled && newFileId && !props.reviewFaceHighlight) {
     const result = await getFacesForFile(newFileId);
     if (result && result.length > 0) {
       // Parse bbox JSON string for each face

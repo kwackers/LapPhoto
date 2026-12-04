@@ -4184,6 +4184,7 @@ let unlistenImageViewer: () => void;
 let unlistenImageEditor: (() => void) | null = null;
 let unlistenMontage: (() => void) | null = null;
 let unlistenFaceIndexProgress: (() => void) | null = null;
+let unlistenFacesChanged: (() => void) | null = null;
 let unlistenLibraryTotalRefreshed: (() => void) | null = null;
 let unlistenImportFilesAdded: (() => void) | null = null;
 let unlistenImportFilesToFolder: (() => void) | null = null;
@@ -6036,6 +6037,13 @@ onMounted( async() => {
   unlistenImportFilesAdded = await listen('import-files-added', (event: any) => {
     void handleImportFilesAdded(event);
   });
+  unlistenFacesChanged = await listen('faces-changed', (event: any) => {
+    if (event.payload?.library_id !== libConfig._libraryId) return;
+    if (config.main.sidebarIndex === SIDEBAR.PERSON || config.main.sidebarIndex === SIDEBAR.SMART_ALBUM) {
+      rememberFocusedFileForPresentationRefresh();
+      updateContent(true);
+    }
+  });
   unlistenImportFilesToFolder = await listen('import-files-to-folder', (event: any) => {
     const albumId = Number(event.payload?.albumId || 0);
     const folderPath = String(event.payload?.folderPath || '');
@@ -6793,6 +6801,7 @@ onBeforeUnmount(() => {
   if (unlistenFilesDeleted) unlistenFilesDeleted();
   if (unlistenAlbumUpdated) unlistenAlbumUpdated();
   if (unlistenFaceIndexProgress) unlistenFaceIndexProgress();
+  if (unlistenFacesChanged) unlistenFacesChanged();
   if (unlistenImportFilesToFolder) unlistenImportFilesToFolder();
   if (unlistenPasteClipboard) unlistenPasteClipboard();
   if (domDragEnter) document.removeEventListener('dragenter', domDragEnter);

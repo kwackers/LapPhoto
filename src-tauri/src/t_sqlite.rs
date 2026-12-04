@@ -5730,7 +5730,7 @@ impl AFile {
 
         if params.person_id > 0 {
             joins.push("INNER JOIN faces f ON a.id = f.file_id");
-            conditions.push("f.person_id = ?".to_string());
+            conditions.push("f.person_id IN (WITH RECURSIVE linked(id) AS (SELECT ? UNION SELECT m.target_id FROM person_merge_aliases m JOIN linked l ON m.source_id=l.id) SELECT id FROM linked)".to_string());
             sql_params.push(Box::new(params.person_id));
         }
 
@@ -6782,10 +6782,10 @@ impl AFile {
                     Self::smart_rule_i64(value).ok_or_else(|| "Person id required".to_string())?;
                 if matches!(operator, "has" | "is" | "eq") {
                     sql_params.push(Box::new(id));
-                    Ok("EXISTS (SELECT 1 FROM faces f2 WHERE f2.file_id = a.id AND f2.person_id = ?)".to_string())
+                    Ok("EXISTS (WITH RECURSIVE linked(id) AS (SELECT ? UNION SELECT m.target_id FROM person_merge_aliases m JOIN linked l ON m.source_id=l.id) SELECT 1 FROM faces f2 WHERE f2.file_id=a.id AND f2.person_id IN (SELECT id FROM linked))".to_string())
                 } else if matches!(operator, "not_has" | "is_not" | "neq") {
                     sql_params.push(Box::new(id));
-                    Ok("NOT EXISTS (SELECT 1 FROM faces f2 WHERE f2.file_id = a.id AND f2.person_id = ?)".to_string())
+                    Ok("NOT EXISTS (WITH RECURSIVE linked(id) AS (SELECT ? UNION SELECT m.target_id FROM person_merge_aliases m JOIN linked l ON m.source_id=l.id) SELECT 1 FROM faces f2 WHERE f2.file_id=a.id AND f2.person_id IN (SELECT id FROM linked))".to_string())
                 } else {
                     Err(format!("Unsupported person operator: {}", operator))
                 }
@@ -9894,18 +9894,6 @@ impl Person {
         Ok(())
     }
 
-    /// Rename a person
-    pub fn rename(person_id: i64, new_name: &str) -> Result<usize, String> {
-        let conn = open_conn()?;
-        let result = conn
-            .execute(
-                "UPDATE persons SET name = ?1 WHERE id = ?2",
-                params![new_name, person_id],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(result)
-    }
-
     /// Delete a person (faces will have person_id set to NULL)
     pub fn delete(person_id: i64) -> Result<usize, String> {
         let conn = open_conn()?;
@@ -9924,22 +9912,6 @@ impl Person {
         Ok(result)
     }
 
-    /// Create a new person (usually from face clustering)
-    pub fn create(name: Option<&str>) -> Result<i64, String> {
-        let conn = open_conn()?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-
-        conn.execute(
-            "INSERT INTO persons (name, created_at) VALUES (?1, ?2)",
-            params![name, now],
-        )
-        .map_err(|e| e.to_string())?;
-
-        Ok(conn.last_insert_rowid())
-    }
 }
 
 /// Face struct for storing detected faces
@@ -10012,6 +9984,11 @@ impl Face {
             return Err(e.to_string());
         }
 
+        if let Err(e) = conn.execute("DELETE FROM person_merge_history", []) {
+            let _ = conn.execute("ROLLBACK", []);
+            return Err(e.to_string());
+        }
+
         // Reset has_faces flag in afiles
         if let Err(e) = conn.execute("UPDATE afiles SET has_faces = 0", params![]) {
             let _ = conn.execute("ROLLBACK", params![]);
@@ -10064,7 +10041,7 @@ impl Face {
     pub fn get_all_for_clustering() -> Result<Vec<(i64, i64, Option<Vec<u8>>)>, String> {
         let conn = open_conn()?;
         let mut stmt = conn
-            .prepare("SELECT id, file_id, embedding FROM faces")
+            .prepare("SELECT id, file_id, embedding FROM faces WHERE confirmed=0 OR person_id IS NOT NULL")
             .map_err(|e| e.to_string())?;
 
         let faces = stmt
@@ -10079,33 +10056,6 @@ impl Face {
             .map_err(|e| e.to_string())?;
 
         Ok(faces)
-    }
-
-    /// Reset all face assignments and delete all persons (for re-clustering)
-    pub fn reset_all_assignments() -> Result<(), String> {
-        let conn = open_conn()?;
-
-        // Clear all person_id from faces
-        conn.execute("UPDATE faces SET person_id = NULL", [])
-            .map_err(|e| e.to_string())?;
-
-        // Delete all persons
-        conn.execute("DELETE FROM persons", [])
-            .map_err(|e| e.to_string())?;
-
-        Ok(())
-    }
-
-    /// Assign a face to a person
-    pub fn assign_to_person(face_id: i64, person_id: i64) -> Result<usize, String> {
-        let conn = open_conn()?;
-        let result = conn
-            .execute(
-                "UPDATE faces SET person_id = ?1 WHERE id = ?2",
-                params![person_id, face_id],
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(result)
     }
 
     /// Get all image file IDs that haven't been processed for faces yet
@@ -11087,6 +11037,7 @@ fn create_db_internal() -> Result<(), String> {
             name TEXT,
             cover_face_id INTEGER,
             thumbnail BLOB,
+            is_manual INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER
         )",
         [],

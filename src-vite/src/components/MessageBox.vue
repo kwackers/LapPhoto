@@ -49,6 +49,7 @@
     <!-- buttons -->
     <div class="mt-2 flex justify-end space-x-4">
       <button v-if="thirdText.length > 0"
+        :disabled="isLoading"
         :class="['px-4 py-1 rounded-box cursor-pointer', warningThird ? 'hover:bg-error hover:text-error-content' : 'hover:bg-base-100 hover:text-base-content']" 
         @click="clickThird"
       >{{ thirdText }}</button>
@@ -62,7 +63,7 @@
       
       <button 
         :class="warningOk ? 't-button-error' : 't-button-primary'"
-        :disabled="isLoading || (showInput && !isInputValid)"
+        :disabled="isLoading || okDisabled || (showInput && !isInputValid)"
         @click="clickOk"
       ><span v-if="isLoading" class="loading loading-spinner loading-xs mr-2"></span>{{ OkText }}</button>
     </div>
@@ -145,6 +146,7 @@ const props = defineProps({
     type: Boolean,
     default: false
   },
+  okDisabled: { type: Boolean, default: false },
   focusCancel: {
     type: Boolean,
     default: false
@@ -235,7 +237,7 @@ function handleKeyDown(event: KeyboardEvent) {
 }
 
 const clickOk = () => {
-  if (props.isLoading) return;
+  if (props.isLoading || props.okDisabled) return;
   if(props.showInput) {
     if ( !props.needValidateInput || inputValue.value.trim().length > 0 && !inputErrorMessage.value) {
       emit('ok', inputValue.value);
@@ -251,6 +253,7 @@ const clickCancel = () => {
 };
 
 const clickThird = () => {
+  if (props.isLoading) return;
   emit('third');
 };
 </script>

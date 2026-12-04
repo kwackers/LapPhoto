@@ -207,8 +207,12 @@
             </template>
 
             <!-- People -->
-            <template v-if="config.settings.face.enabled && filePersons.length">
-              <div class="flex items-center text-xs text-base-content/30 min-h-6 py-1.5">{{ $t('sidebar.people') }}</div>
+            <template v-if="config.settings.face.enabled">
+              <div class="flex items-center gap-1 text-xs text-base-content/30 min-h-6 py-1.5">
+                {{ $t('sidebar.people') }}
+                <button type="button" class="p-1 hover:text-base-content" :title="$t('face_review.review_faces')"
+                  :aria-label="$t('face_review.review_faces')" @click.stop="reviewFileFaces = true"><IconEdit class="w-3.5 h-3.5" /></button>
+              </div>
               <div class="flex items-center min-h-6 gap-x-3 gap-y-1 flex-wrap">
                 <button
                   v-for="person in filePersons"
@@ -550,6 +554,7 @@
       </div>
     </div>
   </div>
+  <FaceReviewDialog v-if="reviewFileFaces && fileInfo?.id" :fileId="Number(fileInfo.id)" @close="reviewFileFaces = false" />
 </template>
 
 <script setup lang="ts">
@@ -564,6 +569,7 @@ import { h, ref, nextTick, computed, watch, onBeforeUnmount, onMounted } from 'v
 import { listen } from '@tauri-apps/api/event';
 import { useI18n } from 'vue-i18n';
 import { useToast } from '@/common/toast';
+import FaceReviewDialog from '@/components/FaceReviewDialog.vue';
 import { useUIStore } from '@/stores/uiStore';
 import { config, libConfig } from '@/common/config';
 import { useAlbumRootPath } from '@/composables/useAlbumRootPath';
@@ -1573,6 +1579,7 @@ function navigateLocation() {
 
 // People recognized in this file (deduplicated by person id).
 const filePersons = ref<Array<{ id: number; name: string; thumbnail: string }>>([]);
+const reviewFileFaces = ref(false);
 let filePersonsRequestSeq = 0;
 
 async function loadFilePersons(fileId: number) {
@@ -1610,8 +1617,18 @@ async function loadFilePersons(fileId: number) {
 }
 
 watch(() => props.fileInfo?.id, (id) => {
+  reviewFileFaces.value = false;
   void loadFilePersons(Number(id || 0));
 }, { immediate: true });
+
+let stopFacesChanged: (() => void) | undefined;
+onMounted(async () => {
+  const stop = await listen<any>('faces-changed', event => {
+    if (event.payload?.library_id === libConfig._libraryId) void loadFilePersons(Number(props.fileInfo?.id || 0));
+  });
+  if (tagsDisposed) stop(); else stopFacesChanged = stop;
+});
+onBeforeUnmount(() => { stopFacesChanged?.(); filePersonsRequestSeq++; });
 
 function navigatePerson(person: { id: number; name: string }) {
   if (!person?.id) return;

@@ -18,6 +18,9 @@ mod t_ai;
 mod t_ai_png;
 mod t_batch_rename;
 mod t_cluster;
+mod t_person_groups;
+mod t_face_review;
+mod t_person_merge_history;
 mod t_cmds;
 mod t_common;
 mod t_config;
@@ -25,6 +28,7 @@ mod t_dedup;
 mod t_drag;
 mod t_embedded_jpeg;
 mod t_face;
+mod t_face_align;
 mod t_heif;
 mod t_http;
 mod t_affinity;
@@ -424,6 +428,14 @@ async fn main() {
             t_cmds::get_persons,
             t_cmds::get_persons_page,
             t_cmds::rename_person,
+            t_cmds::merge_persons,
+            t_cmds::get_face_review,
+            t_cmds::get_face_review_thumbnail,
+            t_cmds::get_face_photo_context,
+            t_cmds::get_face_person_targets,
+            t_cmds::edit_faces,
+            t_cmds::get_latest_person_merge,
+            t_cmds::undo_person_merge,
             t_cmds::delete_person,
             t_cmds::get_faces_for_file,
             t_af_area::get_af_areas,

@@ -1,18 +1,18 @@
 /**
  * Face Recognition module
- * Handles face detection (RetinaFace) and embedding (MobileFaceNet) using ONNX Runtime.
+ * Handles face detection (SCRFD) and embedding (ArcFace ResNet50) using ONNX Runtime.
  */
-use crate::{t_cluster, t_common, t_sqlite};
+use crate::{t_cluster, t_common, t_face_align, t_sqlite};
 use image::DynamicImage;
-use ndarray::Array;
 use ort::{
     inputs,
     session::{Session, builder::GraphOptimizationLevel},
     value::Value,
 };
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 // cancellation token for face indexing
 #[derive(Clone)]
@@ -54,6 +54,23 @@ pub struct FaceBox {
     pub landmarks: Option<Vec<(f32, f32)>>, // 5 facial landmarks
 }
 
+impl FaceBox {
+    fn scaled(&self, scale_x: f32, scale_y: f32) -> Self {
+        let mut face = self.clone();
+        face.x *= scale_x;
+        face.y *= scale_y;
+        face.width *= scale_x;
+        face.height *= scale_y;
+        if let Some(points) = &mut face.landmarks {
+            for (x, y) in points {
+                *x *= scale_x;
+                *y *= scale_y;
+            }
+        }
+        face
+    }
+}
+
 /// Face with embedding
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FaceData {
@@ -67,8 +84,8 @@ struct Anchor {
 }
 
 pub struct FaceEngine {
-    detection_model: Option<Session>, // RetinaFace
-    embedding_model: Option<Session>, // MobileFaceNet
+    detection_model: Option<Session>, // SCRFD
+    embedding_model: Option<Session>, // ArcFace ResNet50
 }
 
 impl FaceEngine {
@@ -80,15 +97,14 @@ impl FaceEngine {
     }
 
     pub fn load_models(&mut self, app: &AppHandle) -> Result<(), String> {
-        if self.detection_model.is_some() {
+        let resource_dir = crate::t_ai::AiEngine::resource_model_dir(app)?;
+        self.load_models_from_dir(&resource_dir)
+    }
+
+    fn load_models_from_dir(&mut self, resource_dir: &Path) -> Result<(), String> {
+        if self.is_loaded() {
             return Ok(());
         }
-
-        // Resolve paths
-        let resource_dir = app
-            .path()
-            .resolve("models", tauri::path::BaseDirectory::Resource)
-            .map_err(|e| format!("Failed to resolve resource path: {}", e))?;
 
         let detection_model_path = resource_dir.join(t_common::DETECTION_MODEL);
         let embedding_model_path = resource_dir.join(t_common::EMBEDDING_MODEL);
@@ -107,7 +123,7 @@ impl FaceEngine {
             ));
         }
 
-        // Load Detection Model (RetinaFace)
+        // Load Detection Model (SCRFD)
         let detection_model = Session::builder()
             .map_err(|e| e.to_string())?
             .with_optimization_level(GraphOptimizationLevel::Level3)
@@ -117,9 +133,7 @@ impl FaceEngine {
             .commit_from_file(&detection_model_path)
             .map_err(|e| format!("Failed to load detection model: {}", e))?;
 
-        self.detection_model = Some(detection_model);
-
-        // Load Embedding Model (MobileFaceNet)
+        // Load Embedding Model (ArcFace ResNet50)
         let embedding_model = Session::builder()
             .map_err(|e| e.to_string())?
             .with_optimization_level(GraphOptimizationLevel::Level3)
@@ -129,6 +143,8 @@ impl FaceEngine {
             .commit_from_file(&embedding_model_path)
             .map_err(|e| format!("Failed to load embedding model: {}", e))?;
 
+        // Publish both sessions together so a failed load can be retried.
+        self.detection_model = Some(detection_model);
         self.embedding_model = Some(embedding_model);
 
         Ok(())
@@ -143,7 +159,7 @@ impl FaceEngine {
         let original_width = img.width() as f32;
         let original_height = img.height() as f32;
 
-        // RetinaFace typically expects 640x640 input, but works with any size divisible by 32 (stride 32).
+        // SCRFD accepts a square input with dimensions divisible by 32.
         // Optimization: For small images (like thumbnails ~512px), use their native size slightly rounded up.
         // For large images, downscale to 640px max dimension.
         let max_dim = original_width.max(original_height);
@@ -176,42 +192,9 @@ impl FaceEngine {
             &rgb_buf
         };
 
-        // Standard InsightFace/RetinaFace preprocessing aligns to Top-Left (0,0)
-
-        // Normalize: (pixel - 127.5) / 128.0
-        // Initialize with zeros (padding)
-        let mut array = Array::zeros((1, 3, target_size as usize, target_size as usize));
-
-        if let Some(slice) = array.as_slice_mut() {
-            let area = (target_size as usize) * (target_size as usize);
-            let offset_b = 0;
-            let offset_g = area;
-            let offset_r = area * 2;
-            let target_w = target_size as usize;
-
-            for (x, y, pixel) in rgb_img.enumerate_pixels() {
-                let r = (pixel[0] as f32 - 127.5) / 128.0;
-                let g = (pixel[1] as f32 - 127.5) / 128.0;
-                let b = (pixel[2] as f32 - 127.5) / 128.0;
-
-                let idx = (y as usize) * target_w + (x as usize);
-
-                slice[offset_b + idx] = b;
-                slice[offset_g + idx] = g;
-                slice[offset_r + idx] = r;
-            }
-        } else {
-            // Fallback if array is not contiguous (should not happen with default init)
-            for (x, y, pixel) in rgb_img.enumerate_pixels() {
-                let r = (pixel[0] as f32 - 127.5) / 128.0;
-                let g = (pixel[1] as f32 - 127.5) / 128.0;
-                let b = (pixel[2] as f32 - 127.5) / 128.0;
-
-                array[[0, 0, y as usize, x as usize]] = b; // Blue
-                array[[0, 1, y as usize, x as usize]] = g; // Green
-                array[[0, 2, y as usize, x as usize]] = r; // Red
-            }
-        }
+        // The image crate already supplies RGB. Normalize the top-left image
+        // and black padding in the same channel order as InsightFace.
+        let array = t_face_align::rgb_input(rgb_img, target_size, 128.0);
 
         let input_value = Value::from_array(array).map_err(|e| e.to_string())?;
 
@@ -239,10 +222,11 @@ impl FaceEngine {
             let confidence_threshold = 0.6;
 
             for (i, &stride) in strides.iter().enumerate() {
-                let (score_idx, box_idx, _) = indices[i];
+                let (score_idx, box_idx, landmark_idx) = indices[i];
 
                 let scores_tensor = &outputs[score_idx];
                 let boxes_tensor = &outputs[box_idx];
+                let landmarks_tensor = &outputs[landmark_idx];
 
                 let (_, scores_data) = scores_tensor
                     .try_extract_tensor::<f32>()
@@ -250,11 +234,23 @@ impl FaceEngine {
                 let (_, boxes_data) = boxes_tensor
                     .try_extract_tensor::<f32>()
                     .map_err(|e| format!("Failed stride {} boxes: {}", stride, e))?;
+                let (_, landmarks_data) = landmarks_tensor
+                    .try_extract_tensor::<f32>()
+                    .map_err(|e| format!("Failed stride {} landmarks: {}", stride, e))?;
 
                 let feature_map_w = target_size / stride;
                 let feature_map_h = target_size / stride;
                 let anchors =
                     Self::generate_anchors(stride, &min_sizes[i], feature_map_w, feature_map_h);
+                if scores_data.len() != anchors.len()
+                    || boxes_data.len() != anchors.len() * 4
+                    || landmarks_data.len() != anchors.len() * 10
+                {
+                    return Err(format!(
+                        "Unexpected stride {} face detector output dimensions",
+                        stride
+                    ));
+                }
 
                 for (j, anchor) in anchors.iter().enumerate() {
                     let score = scores_data[j];
@@ -284,6 +280,14 @@ impl FaceEngine {
                     // Use effective scale factors derived from actual resized dimensions
                     let inv_scale_x = original_width / new_w as f32;
                     let inv_scale_y = original_height / new_h as f32;
+                    let Some(landmarks) = t_face_align::decode_landmarks(
+                        &landmarks_data[j * 10..(j + 1) * 10],
+                        (anchor.cx, anchor.cy),
+                        stride as f32,
+                        (inv_scale_x, inv_scale_y),
+                    ) else {
+                        continue;
+                    };
 
                     // Scale directly (no padding offset)
                     let original_x1 = x1 * inv_scale_x;
@@ -297,7 +301,7 @@ impl FaceEngine {
                         width: original_x2 - original_x1,
                         height: original_y2 - original_y1,
                         confidence: score,
-                        landmarks: None,
+                        landmarks: Some(landmarks.to_vec()),
                     });
                 }
             }
@@ -346,71 +350,19 @@ impl FaceEngine {
         img: &DynamicImage,
         bbox: &FaceBox,
     ) -> Result<Vec<f32>, String> {
-        // Crop face region with some padding
-        let padding = 0.2;
-        let x = (bbox.x - bbox.width * padding).max(0.0) as u32;
-        let y = (bbox.y - bbox.height * padding).max(0.0) as u32;
-        let w = (bbox.width * (1.0 + 2.0 * padding)) as u32;
-        let h = (bbox.height * (1.0 + 2.0 * padding)) as u32;
-
-        let max_x = (x + w).min(img.width());
-        let max_y = (y + h).min(img.height());
-
-        // Optimize: check if we can reuse the crop or if we need to resize
-        // MobileFaceNet expects 112x112
-        let target_size = 112;
-        let face_crop = img.crop_imm(x, y, max_x - x, max_y - y);
+        let landmarks = bbox
+            .landmarks
+            .as_deref()
+            .ok_or("Missing face alignment landmarks")?;
         let rgb_buf;
-        let rgb_face = if face_crop.width() == target_size && face_crop.height() == target_size {
-            if let Some(buf) = face_crop.as_rgb8() {
-                buf
-            } else {
-                rgb_buf = face_crop.to_rgb8();
-                &rgb_buf
-            }
+        let rgb_img = if let Some(buf) = img.as_rgb8() {
+            buf
         } else {
-            rgb_buf = face_crop
-                .resize_exact(
-                    target_size,
-                    target_size,
-                    image::imageops::FilterType::Triangle,
-                )
-                .into_rgb8();
+            rgb_buf = img.to_rgb8();
             &rgb_buf
         };
-
-        // Normalize: (pixel - 127.5) / 128.0
-        let mut array = Array::zeros((1, 3, 112, 112));
-
-        // Optimize: use slice access
-        if let Some(slice) = array.as_slice_mut() {
-            let area = 112 * 112;
-            let offset_g = area;
-            let offset_b = area * 2;
-            let width = 112;
-
-            for (x, y, pixel) in rgb_face.enumerate_pixels() {
-                let r = (pixel[0] as f32 - 127.5) / 128.0;
-                let g = (pixel[1] as f32 - 127.5) / 128.0;
-                let b = (pixel[2] as f32 - 127.5) / 128.0;
-
-                let idx = (y as usize) * width + (x as usize);
-
-                slice[idx] = r;
-                slice[offset_g + idx] = g;
-                slice[offset_b + idx] = b;
-            }
-        } else {
-            for (fx, fy, pixel) in rgb_face.enumerate_pixels() {
-                let r = (pixel[0] as f32 - 127.5) / 128.0;
-                let g = (pixel[1] as f32 - 127.5) / 128.0;
-                let b = (pixel[2] as f32 - 127.5) / 128.0;
-
-                array[[0, 0, fy as usize, fx as usize]] = r;
-                array[[0, 1, fy as usize, fx as usize]] = g;
-                array[[0, 2, fy as usize, fx as usize]] = b;
-            }
-        }
+        let aligned = t_face_align::align_face(rgb_img, landmarks)?;
+        let array = t_face_align::rgb_input(&aligned, t_face_align::FACE_SIZE, 127.5);
 
         let input_value = Value::from_array(array).map_err(|e| e.to_string())?;
 
@@ -454,25 +406,29 @@ impl FaceEngine {
         image_path: &str,
     ) -> Result<(Vec<FaceData>, (u32, u32)), String> {
         let img = image::open(image_path).map_err(|e| format!("Failed to open image: {}", e))?;
-        self.process_dynamic_image(&img)
+        self.process_dynamic_image(&img, None)
     }
 
     pub fn process_image_from_bytes(
         &mut self,
         image_bytes: &[u8],
+        original_path: Option<&str>,
     ) -> Result<(Vec<FaceData>, (u32, u32)), String> {
         let img = image::load_from_memory(image_bytes)
             .map_err(|e| format!("Failed to load image from memory: {}", e))?;
-        self.process_dynamic_image(&img)
+        self.process_dynamic_image(&img, original_path)
     }
 
     fn process_dynamic_image(
         &mut self,
         img: &DynamicImage,
+        original_path: Option<&str>,
     ) -> Result<(Vec<FaceData>, (u32, u32)), String> {
         let faces = self.detect_faces(img)?;
 
         let mut results = Vec::new();
+        let mut original = None;
+        let mut original_attempted = false;
         for face in faces {
             // Filter 1: Skip low confidence faces
             if face.confidence < t_common::MIN_CONFIDENCE {
@@ -499,8 +455,22 @@ impl FaceEngine {
                 continue;
             }
 
-            // Get embedding for quality face
-            let embedding = self.get_face_embedding(img, &face)?;
+            // Load detail once, only when a usable face was detected. Cached
+            // previews can reduce a recognizable face to just 10-40 pixels.
+            if !original_attempted {
+                original = original_path.and_then(load_local_face_original);
+                original_attempted = true;
+            }
+            let embedding = if let Some(original) = &original {
+                let scaled = face.scaled(
+                    original.width() as f32 / img.width() as f32,
+                    original.height() as f32 / img.height() as f32,
+                );
+                let refined = self.refine_face(original, &scaled).unwrap_or(scaled);
+                self.get_face_embedding(original, &refined)?
+            } else {
+                self.get_face_embedding(img, &face)?
+            };
             results.push(FaceData {
                 bbox: face,
                 embedding,
@@ -508,6 +478,34 @@ impl FaceEngine {
         }
 
         Ok((results, (img.width(), img.height())))
+    }
+
+    /// Refine landmarks using detailed local pixels around the detected face.
+    fn refine_face(&mut self, original: &DynamicImage, expected: &FaceBox) -> Option<FaceBox> {
+        let x = (expected.x - expected.width * 0.5).max(0.0) as u32;
+        let y = (expected.y - expected.height * 0.5).max(0.0) as u32;
+        let right = (expected.x + expected.width * 1.5).clamp(0.0, original.width() as f32) as u32;
+        let bottom =
+            (expected.y + expected.height * 1.5).clamp(0.0, original.height() as f32) as u32;
+        if right <= x || bottom <= y {
+            return None;
+        }
+        let crop = original.crop_imm(x, y, right - x, bottom - y);
+        let mut candidates = self.detect_faces(&crop).ok()?;
+        for face in &mut candidates {
+            face.x += x as f32;
+            face.y += y as f32;
+            if let Some(points) = &mut face.landmarks {
+                for (px, py) in points {
+                    *px += x as f32;
+                    *py += y as f32;
+                }
+            }
+        }
+        candidates
+            .into_iter()
+            .filter(|face| self.iou(face, expected) > 0.3)
+            .max_by(|a, b| self.iou(a, expected).total_cmp(&self.iou(b, expected)))
     }
 
     /// Calculate blur score using Variance of Laplacian
@@ -606,6 +604,20 @@ impl FaceEngine {
 
 #[derive(Clone)]
 pub struct FaceState(pub std::sync::Arc<Mutex<FaceEngine>>);
+
+fn load_local_face_original(path: &str) -> Option<DynamicImage> {
+    if !crate::t_utils::content_readable(path) {
+        return None;
+    }
+    let image = image::open(path).ok()?;
+    let image =
+        crate::t_image::apply_orientation(image, crate::t_image::get_image_orientation(path));
+    Some(if image.width().max(image.height()) > 4096 {
+        image.resize(4096, 4096, image::imageops::FilterType::Lanczos3)
+    } else {
+        image
+    })
+}
 
 pub fn run_face_indexing(
     app_handle: AppHandle,
@@ -753,7 +765,9 @@ pub fn run_face_indexing(
             // We need to know if we used a thumbnail to scale the bbox
             let thumb = t_sqlite::AThumb::fetch(file_id);
             // Reading the online-only original would download it; retry once it is local.
-            if !matches!(&thumb, Ok(Some(t)) if t.thumb_data.is_some()) && crate::t_utils::is_cloud_only_path(&file_path) {
+            if !matches!(&thumb, Ok(Some(t)) if t.thumb_data.is_some())
+                && crate::t_utils::is_cloud_only_path(&file_path)
+            {
                 continue;
             }
             let mut engine = face_state.0.lock().unwrap();
@@ -766,7 +780,7 @@ pub fn run_face_indexing(
             let (process_result, used_thumb) = match thumb {
                 Ok(Some(thumb)) if thumb.thumb_data.is_some() => {
                     let thumb_bytes = thumb.thumb_data.as_ref().unwrap();
-                    match engine.process_image_from_bytes(thumb_bytes) {
+                    match engine.process_image_from_bytes(thumb_bytes, Some(&file_path)) {
                         Ok(res) => (Ok(res), true),
                         Err(_) => (load_original(&mut engine), false),
                     }
@@ -786,6 +800,12 @@ pub fn run_face_indexing(
                             face.bbox.y *= scale_y;
                             face.bbox.width *= scale_x;
                             face.bbox.height *= scale_y;
+                            if let Some(landmarks) = &mut face.bbox.landmarks {
+                                for (x, y) in landmarks {
+                                    *x *= scale_x;
+                                    *y *= scale_y;
+                                }
+                            }
                         }
                     }
 
@@ -806,6 +826,9 @@ pub fn run_face_indexing(
                                 "width": face_data.bbox.width,
                                 "height": face_data.bbox.height,
                                 "confidence": face_data.bbox.confidence,
+                                "reference_width": width,
+                                "reference_height": height,
+                                "coordinate_space": if used_thumb { "preview_scaled" } else { "original" },
                             })
                             .to_string();
 
@@ -822,12 +845,19 @@ pub fn run_face_indexing(
                     }
                 }
                 Err(e) => {
-                    if !crate::t_utils::content_readable(&file_path) { continue; }
+                    if !crate::t_utils::content_readable(&file_path) {
+                        continue;
+                    }
                     eprintln!("Failed to process image {}: {}", file_path, e);
                     // Do not retry files the decoder cannot read on every resume.
                     // Status 2 means the image was processed without a face result.
-                    if let Err(mark_error) = t_sqlite::Face::mark_scanned_with_conn(&db_conn, file_id, 2) {
-                        eprintln!("Failed to mark unreadable file {} as skipped: {}", file_id, mark_error);
+                    if let Err(mark_error) =
+                        t_sqlite::Face::mark_scanned_with_conn(&db_conn, file_id, 2)
+                    {
+                        eprintln!(
+                            "Failed to mark unreadable file {} as skipped: {}",
+                            file_id, mark_error
+                        );
                     }
                 }
             }
@@ -920,4 +950,111 @@ pub fn run_face_indexing(
     });
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detailed_face_coordinates_scale_bounds_and_landmarks_together() {
+        let face = FaceBox {
+            x: 10.0,
+            y: 20.0,
+            width: 30.0,
+            height: 40.0,
+            confidence: 0.9,
+            landmarks: Some(vec![(15.0, 25.0), (25.0, 25.0)]),
+        };
+        let scaled = face.scaled(4.0, 3.0);
+        assert_eq!(
+            (scaled.x, scaled.y, scaled.width, scaled.height),
+            (40.0, 60.0, 120.0, 120.0)
+        );
+        assert_eq!(scaled.landmarks.unwrap(), vec![(60.0, 75.0), (100.0, 75.0)]);
+        assert_eq!(scaled.confidence, face.confidence);
+    }
+
+    // The ignored fixture holds local, confirmed same-person examples. Photos
+    // and generated biometric data are never committed or uploaded.
+    #[test]
+    #[ignore = "requires LAP_FACE_EVAL_FIXTURE and downloaded models"]
+    fn evaluate_original_face_detail() {
+        let fixture_path = std::env::var("LAP_FACE_EVAL_FIXTURE").unwrap();
+        let fixture: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&fixture_path).unwrap()).unwrap();
+        let mut engine = FaceEngine::new();
+        engine
+            .load_models_from_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/models"))
+            .unwrap();
+        if let Ok(model_path) = std::env::var("LAP_FACE_EVAL_EMBEDDING_MODEL") {
+            engine.embedding_model = Some(
+                Session::builder()
+                    .unwrap()
+                    .with_optimization_level(GraphOptimizationLevel::Level3)
+                    .unwrap()
+                    .with_intra_threads(4)
+                    .unwrap()
+                    .commit_from_file(model_path)
+                    .unwrap(),
+            );
+        }
+        let mut examples = Vec::new();
+        for example in fixture["examples"].as_array().unwrap() {
+            let original = load_local_face_original(example["file_path"].as_str().unwrap())
+                .expect("Evaluation requires a readable local original");
+            let thumbnail = std::fs::read(example["thumbnail_path"].as_str().unwrap()).unwrap();
+            let (faces, (width, height)) = engine
+                .process_image_from_bytes(&thumbnail, Some(example["file_path"].as_str().unwrap()))
+                .unwrap();
+            let expected: FaceBox = serde_json::from_value(example["bbox"].clone()).unwrap();
+            let expected = expected.scaled(
+                width as f32 / example["width"].as_f64().unwrap() as f32,
+                height as f32 / example["height"].as_f64().unwrap() as f32,
+            );
+            let best = faces
+                .iter()
+                .max_by(|a, b| {
+                    engine
+                        .iou(&a.bbox, &expected)
+                        .total_cmp(&engine.iou(&b.bbox, &expected))
+                })
+                .unwrap();
+            assert!(
+                engine.iou(&best.bbox, &expected) > 0.5,
+                "Expected face was not detected: {}",
+                example["name"]
+            );
+            if let Ok(preview_dir) = std::env::var("LAP_FACE_EVAL_PREVIEWS") {
+                let preview_dir = Path::new(&preview_dir);
+                std::fs::create_dir_all(preview_dir).unwrap();
+                let scaled = best.bbox.scaled(
+                    original.width() as f32 / width as f32,
+                    original.height() as f32 / height as f32,
+                );
+                let refined = engine.refine_face(&original, &scaled).unwrap_or(scaled);
+                let aligned = t_face_align::align_face(
+                    &original.to_rgb8(),
+                    refined.landmarks.as_deref().unwrap(),
+                )
+                .unwrap();
+                aligned
+                    .save(preview_dir.join(format!("{}.png", examples.len())))
+                    .unwrap();
+            }
+            examples.push(serde_json::json!({
+                "name": example["name"], "file_id": example["file_id"],
+                "source_dimensions": [original.width(), original.height()],
+                "old_embedding": example["embedding"], "embedding": best.embedding,
+                "other_embeddings": faces.iter().filter(|face| !std::ptr::eq(*face, best))
+                    .map(|face| face.embedding.clone()).collect::<Vec<_>>(),
+            }));
+        }
+        let output = std::env::var("LAP_FACE_EVAL_OUTPUT").unwrap();
+        std::fs::write(output, serde_json::to_vec_pretty(&examples).unwrap()).unwrap();
+        println!(
+            "Evaluated {} confirmed same-person examples",
+            examples.len()
+        );
+    }
 }

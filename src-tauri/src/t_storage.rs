@@ -123,11 +123,30 @@ pub fn get_current_db_path() -> Result<String, String> {
     get_library_db_path_from_config(&config, &config.current_library_id)
 }
 
+fn database_exists(path: &Path) -> Result<bool, String> {
+    let inspect_error = |error: String| format!("Failed to inspect database '{}': {}", path.display(), error);
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => Err(inspect_error("path is not a regular file".into())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Windows reports PATH_NOT_FOUND even when an ancestor is a file.
+            // Only a missing path beneath a directory is a missing database.
+            for ancestor in path.ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()) {
+                match fs::metadata(ancestor) {
+                    Ok(metadata) if metadata.is_dir() => return Ok(false),
+                    Ok(_) => return Err(inspect_error("a parent path is not a directory".into())),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(inspect_error(error.to_string())),
+                }
+            }
+            Ok(false)
+        }
+        Err(error) => Err(inspect_error(error.to_string())),
+    }
+}
+
 fn checkpoint_db(path: &Path) -> Result<(), String> {
-    if !path
-        .try_exists()
-        .map_err(|e| format!("Failed to inspect database '{}': {}", path.display(), e))?
-    {
+    if !database_exists(path)? {
         return Ok(());
     }
 
@@ -190,10 +209,7 @@ fn migrate_db_storage(new_dir: Option<&str>) -> Result<DbStorageChangeResult, St
     if current_dir != target_dir {
         for library in &config.libraries {
             let source = current_dir.join(format!("{}.db", library.id));
-            if !source
-                .try_exists()
-                .map_err(|e| format!("Failed to inspect database '{}': {}", source.display(), e))?
-            {
+            if !database_exists(&source)? {
                 continue;
             }
             checkpoint_db(&source)?;
@@ -652,6 +668,24 @@ mod migration_tests {
                 .unwrap(),
             2
         );
+    }
+
+    #[test]
+    fn database_paths_distinguish_missing_files_from_invalid_ancestors() {
+        let directory = TestDir::new();
+        for missing in [directory.0.join("missing.db"), directory.0.join("missing/nested/library.db")] {
+            assert!(!database_exists(&missing).unwrap());
+            checkpoint_db(&missing).unwrap();
+            assert!(!missing.exists());
+        }
+        let source = directory.0.join("library.db");
+        fs::write(&source, "source data").unwrap();
+        assert!(database_exists(&source).unwrap());
+        for invalid in [source.join("child.db"), source.join("nested/child.db"), directory.0.clone()] {
+            assert!(database_exists(&invalid).is_err(), "{}", invalid.display());
+            assert!(checkpoint_db(&invalid).is_err());
+        }
+        assert_eq!(fs::read_to_string(source).unwrap(), "source data");
     }
 
     #[test]

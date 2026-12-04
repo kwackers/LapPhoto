@@ -2131,8 +2131,8 @@ export async function indexFaces(clusterEpsilon) {
     return result;
   } catch (error) {
     console.error('Failed to index faces:', error);
+    throw error;
   }
-  return null;
 }
 
 // cancel face indexing
@@ -2215,14 +2215,34 @@ export async function getPersonsPage(request) {
 }
 
 // rename a person
-export async function renamePerson(personId, name) {
-  try {
-    const result = await invoke('rename_person', { personId, name });
-    return result;
-  } catch (error) {
-    console.error('Failed to rename person:', error);
-  }
-  return null;
+export async function renamePerson(personId, name, libraryId, allowDuplicate = false) {
+  return await invoke('rename_person', { personId, name, libraryId, allowDuplicate });
+}
+
+export async function mergePersons(sourceId, targetId, expectedName, libraryId) {
+  return await invoke('merge_persons', { sourceId, targetId, expectedName, libraryId });
+}
+
+export async function getFaceReview(libraryId, request) {
+  return await invoke('get_face_review', { libraryId, request });
+}
+export async function getFaceReviewThumbnail(libraryId, faceId) {
+  return await invoke('get_face_review_thumbnail', { libraryId, faceId });
+}
+export async function getFacePhotoContext(libraryId, faceId) {
+  return await invoke('get_face_photo_context', { libraryId, faceId });
+}
+export async function getFacePersonTargets(libraryId, search) {
+  return await invoke('get_face_person_targets', { libraryId, search });
+}
+export async function editFaces(libraryId, edits) {
+  return await invoke('edit_faces', { libraryId, edits });
+}
+export async function getLatestPersonMerge(libraryId) {
+  return await invoke('get_latest_person_merge', { libraryId });
+}
+export async function undoPersonMerge(libraryId, mergeId) {
+  return await invoke('undo_person_merge', { libraryId, mergeId });
 }
 
 // delete a person (faces will have person_id set to null)

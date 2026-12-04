@@ -212,7 +212,7 @@ impl AiEngine {
             .map_err(|e| format!("Failed to load {} model from {:?}: {}", model_name, path, e))
     }
 
-    fn resource_model_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    pub(crate) fn resource_model_dir(app: &AppHandle) -> Result<PathBuf, String> {
         #[cfg(debug_assertions)]
         {
             let manifest_dir = env!("CARGO_MANIFEST_DIR");

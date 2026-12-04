@@ -105,9 +105,57 @@ fn directory_stamp(path: &Path) -> Option<DirectoryStamp> {
     })
 }
 
+// Windows directory timestamps can remain unchanged across rapid creates/deletes.
+// A kernel notification detects those entry changes without rescanning large folders.
+#[cfg(windows)]
+struct DirectoryChanges(isize);
+#[cfg(windows)]
+impl DirectoryChanges {
+    fn watch(path: &Path) -> Option<Self> {
+        use std::os::windows::ffi::OsStrExt;
+        use std::path::{Component, Prefix};
+        use windows::{core::PCWSTR, Win32::Storage::FileSystem::*};
+        let absolute = std::path::absolute(path).ok()?;
+        let drive = match absolute.components().next()? {
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => drive,
+                // Remote filesystems may not return notifications: rescan instead.
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let root = [drive as u16, b':' as u16, b'\\' as u16, 0];
+        if unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } == 4 { return None; } // DRIVE_REMOTE
+        let name: Vec<u16> = absolute.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: name is NUL terminated; the returned notification is owned until Drop.
+        let handle = unsafe {
+            FindFirstChangeNotificationW(PCWSTR(name.as_ptr()), false,
+                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME)
+        }.ok()?;
+        Some(Self(handle.0 as isize))
+    }
+    fn handle(&self) -> windows::Win32::Foundation::HANDLE {
+        windows::Win32::Foundation::HANDLE(self.0 as *mut std::ffi::c_void)
+    }
+    fn changed(&self) -> bool {
+        use windows::Win32::{Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject};
+        // Zero timeout only polls. Errors also invalidate the cached listing.
+        unsafe { WaitForSingleObject(self.handle(), 0) != WAIT_TIMEOUT }
+    }
+}
+#[cfg(windows)]
+impl Drop for DirectoryChanges {
+    fn drop(&mut self) {
+        // Notification handles use FindCloseChangeNotification, not CloseHandle.
+        let _ = unsafe { windows::Win32::Storage::FileSystem::FindCloseChangeNotification(self.handle()) };
+    }
+}
+
 #[derive(Default)]
 struct Directory {
     stamp: Option<DirectoryStamp>,
+    #[cfg(windows)]
+    changes: Option<DirectoryChanges>,
     sidecars: HashMap<OsString, Vec<PathBuf>>,
     owners: HashMap<OsString, Vec<PathBuf>>,
 }
@@ -119,6 +167,8 @@ impl Directory {
         // by the next lookup rather than stamped as already indexed.
         let mut index = Self {
             stamp: directory_stamp(parent),
+            #[cfg(windows)]
+            changes: DirectoryChanges::watch(parent),
             ..Default::default()
         };
         let entries = match fs::read_dir(parent) {
@@ -163,6 +213,20 @@ impl Directory {
         }
         Ok(index)
     }
+    fn changed(&self, stamp: &Option<DirectoryStamp>) -> bool {
+        if stamp.is_none() || self.stamp != *stamp { return true; }
+        #[cfg(windows)]
+        { self.changes.as_ref().is_none_or(DirectoryChanges::changed) }
+        #[cfg(not(windows))]
+        { false }
+    }
+    fn acknowledge_mutations(&mut self, folder: &Path) {
+        #[cfg(windows)]
+        // A new watch starts after these known mutations. Rearming an old watch
+        // can report buffered notifications for entries we already recorded.
+        { self.changes = DirectoryChanges::watch(folder); }
+        self.stamp = directory_stamp(folder);
+    }
     fn associated(&self, media: &Path) -> Vec<PathBuf> {
         let mut paths = Vec::new();
         for base in [media.file_name(), media.file_stem()].into_iter().flatten() {
@@ -189,7 +253,7 @@ impl Cache {
         if self
             .directories
             .get(folder)
-            .is_none_or(|index| stamp.is_none() || index.stamp != stamp)
+            .is_none_or(|index| index.changed(&stamp))
         {
             self.directories
                 .insert(folder.to_path_buf(), Directory::read(folder)?);
@@ -234,7 +298,7 @@ impl Cache {
                     }
                 }
             }
-            directory.stamp = directory_stamp(parent(media));
+            directory.acknowledge_mutations(parent(media));
         }
     }
     fn update(&mut self, paths: &[PathBuf]) {
@@ -278,7 +342,7 @@ impl Cache {
         let folders: HashSet<_> = paths.iter().map(|path| parent(path)).collect();
         for folder in folders {
             if let Some(directory) = self.directories.get_mut(folder) {
-                directory.stamp = directory_stamp(folder);
+                directory.acknowledge_mutations(folder);
             }
         }
     }
@@ -1159,6 +1223,31 @@ mod tests {
             vec![f.path("source/a.xmp")]
         );
         assert!(cache.conflicts([(&*old, &*new)]).unwrap().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn directory_notifications_detect_rapid_changes_with_identical_timestamps() {
+        let f = Fixture::new();
+        let old = f.write("source/a.jpg", b"image");
+        let source = f.path("source");
+        let sidecar = f.path("source/a.xmp");
+        let mut cache = Cache::default();
+        assert!(cache.import_sidecars(&old).unwrap().is_empty());
+        for _ in 0..32 {
+            f.write("source/a.xmp", b"metadata");
+            // Force equal stamps, independently of the filesystem's timestamp precision.
+            cache.directories.get_mut(&source).unwrap().stamp = directory_stamp(&source);
+            assert_eq!(cache.import_sidecars(&old).unwrap(), vec![sidecar.clone()]);
+            fs::remove_file(&sidecar).unwrap();
+            cache.directories.get_mut(&source).unwrap().stamp = directory_stamp(&source);
+            assert!(cache.import_sidecars(&old).unwrap().is_empty());
+        }
+        // A filesystem without notifications must fall back to a fresh listing.
+        cache.directories.get_mut(&source).unwrap().changes = None;
+        f.write("source/a.xmp", b"metadata");
+        cache.directories.get_mut(&source).unwrap().stamp = directory_stamp(&source);
+        assert_eq!(cache.import_sidecars(&old).unwrap(), vec![sidecar]);
     }
 
     #[test]

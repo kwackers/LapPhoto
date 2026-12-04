@@ -4,7 +4,7 @@ Utility scripts for the Lap project.
 
 ## 1. download_models
 
-Downloads AI model files (CLIP + InsightFace) required for the app to `src-tauri/resources/models/`. The Bash script pins model revisions and verifies SHA-256 before reusing cached files or publishing new downloads; a mismatch stops the build. The PowerShell script retains its existing existence-only cache behavior.
+Downloads AI model files (CLIP + InsightFace) required for the app to `src-tauri/resources/models/`. Both scripts pin model revisions and verify SHA-256 before reusing cached files or publishing new downloads; a mismatch stops the build.
 
 ### Usage
 
@@ -26,7 +26,9 @@ Downloads AI model files (CLIP + InsightFace) required for the app to `src-tauri
 | `text_model.onnx` | CLIP ViT-B/32 (quantized) | Text embedding |
 | `vision_model.onnx` | CLIP ViT-B/32 (quantized) | Image embedding |
 | `det_500m.onnx` | InsightFace Buffalo-S | Face detection |
-| `w600k_mbf.onnx` | InsightFace Buffalo-S | Face recognition |
+| `w600k_r50.onnx` | InsightFace Buffalo-L / ArcFace ResNet50 | Face recognition |
+
+Face recognition refines and aligns faces using detail from readable local originals, with cached previews as a fallback. After upgrading from the MobileFaceNet model (`w600k_mbf.onnx`), reset each existing face index before indexing again: embeddings from different recognition models must not be mixed. Resetting the face index discards generated people groups and their names.
 
 ## 2. download_ffmpeg_sidecar
 
@@ -62,3 +64,19 @@ Run `python -m unittest discover` from the repository root to discover the downl
 These tests execute the actual Bash downloaders in temporary layouts, replacing only the network transport to exercise corrupt caches, corrupt successful responses, and failed transfers. Real upstream clean-download/cache smoke evidence is recorded in the Phase 1 verification artifact under `.context/`.
 
 `.github/workflows/test-downloaders.yml` runs Bash syntax checks and the downloader-only suite on Linux and macOS for pull requests and `main` pushes that change `scripts/**` or that workflow. It also supports manual dispatch. The suite uses no upstream downloads or build secrets.
+
+## Deferred recovery and publication plan
+
+Recorded 2026-12-04. The user prefers a public source fork with a private recovery archive. A private independent repository is also an option; either can retain a Git `upstream` remote for reviewing and merging updates from `julyx10/lap`.
+
+Complete these prerequisites before setting up publication and Dropbox recovery storage:
+
+- [ ] Disable the original project's in-app updater in our build. Git upstream updates should remain an explicit review/merge operation.
+- [ ] Package a Windows build with the exact required models, FFmpeg tools and runtime components.
+- [ ] Restore and test that package from a fresh folder without depending on the current workspace or downloading assets from upstream. Use isolated application data so the recovery test does not alter existing libraries.
+
+Then preserve versioned source and Git history, the actual submodule contents, the runnable package, exact downloaded assets, and the dependencies/toolchain information needed to rebuild. Keep private recovery archives in Dropbox and test restoration. Moving the project folder alone does not capture application data or dependencies stored elsewhere.
+
+Current Windows development data uses `%LOCALAPPDATA%\com.julyx10.lap.debug`: `libraries\*.db` holds the catalog and face decisions, `app-config.json` holds library configuration/state, and per-library folders hold generated caches. The WebView profile and window state also use `%LOCALAPPDATA%\com.julyx10.lap`. Include both locations in recovery planning, using consistent database snapshots. The normal release data directory is `%LOCALAPPDATA%\com.julyx10.lap` unless the fork's application identifier is changed.
+
+Status: recorded only; the updater change, fresh-folder recovery test, repository publication and Dropbox backup setup remain pending.
