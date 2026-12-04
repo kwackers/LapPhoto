@@ -25,6 +25,10 @@ $env:CARGO_HOME = Join-Path $inputsRoot 'cargo-home'
 $env:RUSTUP_HOME = Join-Path $inputsRoot 'rustup-home'
 $nodeRoot = Join-Path $inputsRoot 'node'
 $env:PATH = (Join-Path $env:CARGO_HOME 'bin') + ';' + (Join-Path $nodeRoot 'bin') + ';' + $env:PATH
+foreach ($toolFolder in @('cmake\bin', 'nasm')) {
+    $toolPath = Join-Path $inputsRoot $toolFolder
+    if (Test-Path -LiteralPath $toolPath) { $env:PATH = $toolPath + ';' + $env:PATH }
+}
 $env:CMAKE_GENERATOR = 'Visual Studio 17 2022'
 $env:CMAKE_GENERATOR_PLATFORM = 'x64'
 $env:CARGO_NET_OFFLINE = 'true'
