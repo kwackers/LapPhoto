@@ -1,0 +1,215 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { parse, compileTemplate } from '@vue/compiler-sfc';
+import { ref, reactive, computed, watch, nextTick, effectScope } from 'vue';
+import ts from 'typescript';
+
+const helpers = await readFile(new URL('../src/common/faceReview.ts', import.meta.url), 'utf8');
+const review = await import('data:text/javascript;base64,' + Buffer.from(ts.transpile(helpers, {
+  target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022,
+})).toString('base64'));
+const components = {};
+for (const name of ['FaceReviewDialog', 'AssignFaceDialog']) {
+  const source = await readFile(new URL(`../src/components/${name}.vue`, import.meta.url), 'utf8');
+  const { descriptor, errors } = parse(source);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(compileTemplate({ source: descriptor.template.content, filename: `${name}.vue`, id: name }).errors, []);
+  const script = ts.createSourceFile(`${name}.ts`, descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  components[name] = ts.transpile(script.statements.filter(node => !ts.isImportDeclaration(node))
+    .map(node => node.getFullText(script)).join('\n'), { target: ts.ScriptTarget.ES2022 });
+}
+const face = (id, overrides = {}) => ({
+  id, file_id: id, file_name: `photo-${id}.jpg`, person_id: 3, person_name: 'Person 3',
+  confirmed: false, revision: 7, similarity: null, is_not_face: false, ...overrides,
+});
+const flush = async () => { await nextTick(); await new Promise(resolve => setImmediate(resolve)); };
+
+async function fixture(t, { props = {}, rows = [face(1), face(2)], save, name = 'FaceReviewDialog' } = {}) {
+  const calls = { pages: [], writes: [], events: [], targets: [] };
+  const mounted = [], unmounted = [];
+  const libConfig = reactive({ _libraryId: 'library-a' });
+  let changed;
+  const scope = effectScope();
+  const dependencies = {
+    ...review, ref, reactive, computed, watch, nextTick,
+    defineProps: () => props,
+    defineEmits: () => (...args) => calls.events.push(args),
+    useI18n: () => ({ t: (key, args) => args ? `${key}:${JSON.stringify(args)}` : key }),
+    useUIStore: () => ({ pushInputHandler() {}, removeInputHandler() {}, isInputActive: () => true }),
+    config: { settings: { face: {} } }, libConfig,
+    window: { addEventListener() {}, removeEventListener() {} },
+    onMounted: fn => mounted.push(fn), onUnmounted: fn => unmounted.push(fn),
+    listen: async (_name, callback) => { changed = callback; return () => {}; },
+    getFaceReview: async (library, request) => {
+      calls.pages.push([library, request]);
+      return { total: rows.length, has_more: request.offset + request.limit < rows.length,
+        faces: structuredClone(rows.slice(request.offset, request.offset + request.limit)) };
+    },
+    getFaceReviewThumbnail: async () => null,
+    getFacePersonTargets: async (...args) => { calls.targets.push(args); return [{ id: 9, name: 'Dawn' }]; },
+    editFaces: async (...args) => { calls.writes.push(JSON.parse(JSON.stringify(args))); if (save) await save(...args); },
+  };
+  const exposed = name === 'FaceReviewDialog'
+    ? 'pending,pendingCount,faces,grid,offset,loading,saving,error,editing,viewingPhoto,toggle,isSelected,corrected,correctionLabel,selectShown,changePage,apply,close,load'
+    : 'targets,search,selectedId,createNew,loading,save,unassign,close';
+  const component = scope.run(() => new Function(...Object.keys(dependencies),
+    components[name] + `\nreturn {${exposed}};`)(...Object.values(dependencies)));
+  t.after(() => { unmounted.forEach(fn => fn()); scope.stop(); });
+  for (const fn of mounted) await fn();
+  await flush();
+  return { ...component, calls, libConfig, changed: () => changed?.({ payload: { library_id: 'library-a' } }) };
+}
+
+test('choices start empty, replace each other and clear on a second click without writes or refreshes', async t => {
+  const f = await fixture(t, { rows: [face(1, { confirmed: true })] });
+  f.grid.value = { scrollTop: 345 };
+  const row = f.faces.value[0];
+  assert.equal(f.pendingCount.value, 0);
+  f.toggle(row, 'confirm');
+  assert.equal(f.isSelected(row, 'confirm'), true);
+  f.toggle(row, 'not_face');
+  assert.equal(f.isSelected(row, 'confirm'), false);
+  assert.equal(f.isSelected(row, 'not_face'), true);
+  assert.equal(f.pendingCount.value, 1);
+  f.toggle(row, 'not_face');
+  assert.equal(f.pendingCount.value, 0);
+  assert.equal(f.grid.value.scrollTop, 345);
+  assert.equal(f.calls.pages.length, 1);
+  assert.deepEqual(f.calls.writes, []);
+  assert.deepEqual(f.calls.events, []);
+});
+
+test('the person picker stages an existing person, new name or unassignment without saving', async t => {
+  const row = face(1);
+  const f = await fixture(t, { name: 'AssignFaceDialog', props: { face: row, libraryId: 'library-a' } });
+  f.selectedId.value = 9; f.save();
+  assert.deepEqual(f.calls.events.at(-1), ['selected', review.faceEdit(row, 'assign', { id: 9, name: 'Dawn' })]);
+  f.search.value = ' New person '; await flush();
+  f.createNew.value = true; f.loading.value = false; f.save();
+  assert.equal(f.calls.events.at(-1)[1].newName, 'New person');
+  f.unassign();
+  assert.equal(f.calls.events.at(-1)[1].action, 'unassign');
+  assert.deepEqual(f.calls.writes, []);
+});
+
+test('cancelling a correction retains the old choice; completing it stages and reticking clears it', async t => {
+  const f = await fixture(t);
+  const row = f.faces.value[0];
+  f.toggle(row, 'confirm'); f.toggle(row, 'correct');
+  assert.equal(f.editing.value.id, row.id);
+  f.editing.value = null;
+  assert.equal(f.isSelected(row, 'confirm'), true);
+  f.toggle(row, 'correct');
+  f.corrected(review.faceEdit(row, 'assign', { id: 9, name: 'Dawn' }));
+  assert.equal(f.editing.value, null);
+  assert.equal(f.isSelected(row, 'correct'), true);
+  assert.match(f.correctionLabel(row), /Dawn/);
+  f.toggle(row, 'correct');
+  assert.equal(f.pendingCount.value, 0);
+  assert.deepEqual(f.calls.writes, []);
+  assert.equal(f.calls.pages.length, 1);
+});
+
+test('selections span pages and Apply sends one mixed batch, then refreshes once with the scroll preserved', async t => {
+  const f = await fixture(t, { rows: Array.from({ length: 72 }, (_, i) => face(i + 1)) });
+  for (const row of f.faces.value) f.toggle(row, 'confirm');
+  f.changePage(1); await flush();
+  for (const row of f.faces.value) f.toggle(row, 'not_face');
+  assert.equal(f.pendingCount.value, 72);
+  assert.deepEqual(f.calls.writes, []);
+  f.grid.value = { scrollTop: 280 };
+  f.changed(); await flush();
+  assert.equal(f.calls.pages.length, 2);
+  await f.apply();
+  assert.equal(f.calls.writes.length, 1);
+  const [library, edits] = f.calls.writes[0];
+  assert.equal(library, 'library-a'); assert.equal(edits.length, 72);
+  assert.equal(edits.filter(edit => edit.action === 'confirm').length, 36);
+  assert.equal(edits.filter(edit => edit.action === 'not_face').length, 36);
+  assert.equal(edits[0].revision, 7);
+  assert.equal(f.calls.pages.length, 3);
+  assert.equal(f.grid.value.scrollTop, 280);
+  assert.equal(f.pendingCount.value, 0);
+  assert.deepEqual(f.calls.events, [['changed']]);
+});
+
+test('selecting remaining suggestions preserves explicit No and correction choices', async t => {
+  const f = await fixture(t, { props: { suggestions: true, person: { id: 8, name: 'Ally' } }, rows: [face(1), face(2), face(3)] });
+  f.toggle(f.faces.value[0], 'reject');
+  f.toggle(f.faces.value[1], 'correct');
+  f.corrected(review.faceEdit(f.faces.value[1], 'unassign'));
+  f.selectShown(); f.selectShown();
+  assert.deepEqual(Object.values(f.pending.value).map(edit => edit.action), ['reject', 'unassign', 'confirm']);
+  assert.equal(f.pending.value[1].personId, 8);
+  assert.equal(f.pending.value[3].personId, 8);
+  assert.deepEqual(f.calls.writes, []);
+});
+
+test('Cancel discards every page of choices without writing or changing the catalogue', async t => {
+  const f = await fixture(t);
+  f.toggle(f.faces.value[0], 'not_face');
+  f.close();
+  assert.equal(f.pendingCount.value, 0);
+  assert.deepEqual(f.calls.events, [['close']]);
+  assert.deepEqual(f.calls.writes, []);
+  assert.equal(f.calls.pages.length, 1);
+});
+
+test('a failed atomic apply keeps all choices for correction or cancellation', async t => {
+  let fail = true;
+  const f = await fixture(t, { save: async () => { if (fail) throw Error('Face changed since review'); } });
+  f.toggle(f.faces.value[0], 'confirm'); f.toggle(f.faces.value[1], 'not_face');
+  await f.apply();
+  assert.equal(f.pendingCount.value, 2);
+  assert.match(f.error.value, /Face changed/);
+  assert.equal(f.calls.pages.length, 1);
+  assert.deepEqual(f.calls.events, []);
+  fail = false; await f.apply();
+  assert.equal(f.pendingCount.value, 0);
+  assert.equal(f.calls.pages.length, 2);
+});
+
+test('saving locks selections, cancellation and duplicate Apply requests', async t => {
+  let finish;
+  const f = await fixture(t, { save: () => new Promise(resolve => { finish = resolve; }) });
+  f.toggle(f.faces.value[0], 'confirm');
+  const applying = f.apply();
+  f.toggle(f.faces.value[1], 'not_face'); f.close(); f.changed(); await f.apply();
+  assert.equal(f.pendingCount.value, 1);
+  assert.equal(f.calls.writes.length, 1);
+  assert.equal(f.calls.pages.length, 1);
+  assert.deepEqual(f.calls.events, []);
+  finish(); await applying;
+});
+
+test('a library switch closes review and cannot apply selections to another catalogue', async t => {
+  const f = await fixture(t);
+  f.toggle(f.faces.value[0], 'not_face');
+  f.libConfig._libraryId = 'library-b'; await flush();
+  await f.apply(); f.toggle(f.faces.value[1], 'confirm');
+  assert.deepEqual(f.calls.writes, []);
+  assert.deepEqual(f.calls.events, [['close']]);
+});
+
+test('restoration is staged and can be cleared just like other review actions', async t => {
+  const f = await fixture(t, { props: { notFaces: true }, rows: [face(1, { is_not_face: true })] });
+  f.toggle(f.faces.value[0], 'restore_face');
+  assert.equal(f.pending.value[1].action, 'restore_face');
+  f.toggle(f.faces.value[0], 'restore_face');
+  assert.equal(f.pendingCount.value, 0);
+  assert.deepEqual(f.calls.writes, []);
+});
+
+test('the batch bound allows clearing and replacing existing choices', async t => {
+  const f = await fixture(t);
+  f.pending.value = Object.fromEntries(Array.from({ length: review.MAX_FACE_REVIEW_EDITS }, (_, i) =>
+    [i + 1, review.faceEdit(face(i + 1), 'confirm', { id: 3, name: 'Person 3' })]));
+  f.toggle(face(2000), 'not_face');
+  assert.equal(f.pendingCount.value, review.MAX_FACE_REVIEW_EDITS);
+  assert.equal(f.pending.value[2000], undefined);
+  f.toggle(face(1), 'not_face');
+  assert.equal(f.isSelected(face(1), 'not_face'), true);
+  f.toggle(face(1), 'not_face');
+  assert.equal(f.pendingCount.value, review.MAX_FACE_REVIEW_EDITS - 1);
+});

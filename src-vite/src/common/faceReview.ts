@@ -16,6 +16,8 @@ export function faceEdit(face: ReviewFace, action: string, person?: { id: number
     newName: newName?.trim() || null,
   };
 }
+export type FaceReviewEdit = ReturnType<typeof faceEdit>;
+export const MAX_FACE_REVIEW_EDITS = 1000;
 
 // Keep thumbnail decoding bounded and discard late responses after a page/library change.
 export async function loadFaceThumbnails(

@@ -14,6 +14,8 @@ Choose **Ignore person** from a group's menu to hide it from normal People views
 
 For statues, paintings or other false detections, open **Review faces** (or **Review suggestions**) and choose **Not a face** on that individual region. Use the People panel menu's **Review rejected face regions** to inspect or restore it. These decisions survive normal indexing; the deliberate **Reset faces** command clears them along with other face data. Neither action removes photos.
 
+Face review starts with no actions selected. Choose one action per face, or click that choice again to clear it. **Correct** stages the chosen person or manual unassignment. Selections carry across pages; **Apply** saves the batch together, while **Cancel** discards it. Reviewing a photo or choosing an action keeps the grid in place.
+
 The folder-tree performance and scrolling changes adapt [upstream PR #618](https://github.com/julyx10/lap/pull/618), retaining this fork's nested selections and library guards.
 
 ### Add a large collection in stages

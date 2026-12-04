@@ -300,8 +300,8 @@ fn target(conn: &Connection, edit: &FaceEdit) -> Result<i64, String> {
 }
 
 pub fn edit(conn: &mut Connection, edits: &[FaceEdit]) -> Result<Vec<i64>, String> {
-    if edits.is_empty() || edits.len() > 60 {
-        return Err("Choose between 1 and 60 faces.".into());
+    if edits.is_empty() || edits.len() > 1000 {
+        return Err("Choose between 1 and 1,000 faces.".into());
     }
     let mut ids = HashSet::new();
     if edits.iter().any(|e| !ids.insert(e.face_id)) {
@@ -309,6 +309,9 @@ pub fn edit(conn: &mut Connection, edits: &[FaceEdit]) -> Result<Vec<i64>, Strin
     }
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let mut files = HashSet::new();
+    // Several staged corrections can name the same new person. Reuse only
+    // people created in this transaction; existing names still require an ID.
+    let mut created_people = HashMap::<String, i64>::new();
     for edit in edits {
         let (file, old, revision): (i64, Option<i64>, i64) = tx
             .query_row(
@@ -336,7 +339,15 @@ pub fn edit(conn: &mut Connection, edits: &[FaceEdit]) -> Result<Vec<i64>, Strin
                 old
             }
             "assign" | "confirm" => {
-                let id = target(&tx, edit)?;
+                let new_key = edit.new_name.as_deref().unwrap_or("").trim().to_lowercase();
+                let id = if edit.person_id.is_none() {
+                    if let Some(id) = created_people.get(&new_key) { *id }
+                    else {
+                        let id = target(&tx, edit)?;
+                        created_people.insert(new_key, id);
+                        id
+                    }
+                } else { target(&tx, edit)? };
                 tx.execute("UPDATE persons SET is_manual=1 WHERE id=?1", [id])
                     .map_err(|e| e.to_string())?;
                 tx.execute(
@@ -797,6 +808,48 @@ mod tests {
             )
             .unwrap();
         assert_eq!(name, "Dawn");
+    }
+    #[test]
+    fn a_batch_reuses_a_new_person_for_multiple_staged_corrections() {
+        let mut conn = fixture();
+        let mut first = correction(2, Some(3), "assign", None);
+        first.new_name = Some(" Dawn ".into());
+        let mut second = correction(4, None, "assign", None);
+        second.new_name = Some("dawn".into());
+        edit(&mut conn, &[first, second]).unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM persons", [], |r| r.get::<_,i64>(0)).unwrap(), 4);
+        let assignments: Vec<(i64,bool)> = conn.prepare("SELECT person_id,confirmed FROM faces WHERE id IN(2,4) ORDER BY id").unwrap()
+            .query_map([], |r| Ok((r.get(0)?,r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        assert_eq!(assignments, vec![(4,true),(4,true)]);
+        assert_eq!(conn.query_row("SELECT name FROM persons WHERE id=4", [], |r| r.get::<_,String>(0)).unwrap(), "Dawn");
+    }
+    #[test]
+    fn mixed_review_actions_commit_together_and_restore_only_selected_regions() {
+        let mut conn = fixture();
+        edit(&mut conn, &[correction(5,Some(1),"not_face",None)]).unwrap();
+        let mut restore = correction(5,Some(1),"restore_face",None); restore.revision = 1;
+        edit(&mut conn, &[
+            correction(1,Some(1),"confirm",Some(1)),
+            correction(2,Some(3),"not_face",None),
+            correction(3,Some(2),"unassign",None),
+            correction(4,None,"assign",Some(2)), restore,
+        ]).unwrap();
+        let rows: Vec<(Option<i64>,bool,bool,i64)> = conn.prepare("SELECT person_id,confirmed,is_not_face,review_revision FROM faces ORDER BY id").unwrap()
+            .query_map([], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap().map(Result::unwrap).collect();
+        assert_eq!(rows,vec![(Some(1),true,false,1),(Some(3),false,true,1),(None,true,false,1),(Some(2),true,false,1),(Some(1),true,false,2)]);
+    }
+    #[test]
+    fn cross_page_batches_accept_more_than_sixty_faces_and_reject_excess_before_writing() {
+        let mut conn = fixture();
+        for id in 100..200 {
+            conn.execute("INSERT INTO faces(id,file_id,person_id,bbox) VALUES(?1,1,3,'{}')",[id]).unwrap();
+        }
+        let edits: Vec<_> = (100..200).map(|id|correction(id,Some(3),"not_face",None)).collect();
+        edit(&mut conn,&edits).unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM faces WHERE is_not_face=1",[],|r|r.get::<_,i64>(0)).unwrap(),100);
+        let excessive: Vec<_> = (1..=1001).map(|id|correction(id,None,"unassign",None)).collect();
+        assert!(edit(&mut conn,&excessive).unwrap_err().contains("1,000"));
+        assert_eq!(conn.query_row("SELECT review_revision FROM faces WHERE id=1",[],|r|r.get::<_,i64>(0)).unwrap(),0);
     }
     #[test]
     fn manual_unassignment_stays_out_of_automatic_clustering() {
