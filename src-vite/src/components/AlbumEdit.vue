@@ -1,5 +1,5 @@
 <template>
-  <ModalDialog class="w-150 max-w-[calc(100vw-2rem)]" :title="isNewAlbum ? $t('album.edit.title_add') : $t('album.edit.title')" position-key="album-edit" @cancel="clickCancel">
+  <ModalDialog class="w-150 max-w-[calc(100vw-2rem)]" :title="isNewAlbum ? $t('album.edit.title_add') : $t('album.edit.title')" position-key="album-edit" keep-in-viewport @cancel="clickCancel">
     <div role="tablist" class="sidebar-header-tabs shrink-0 select-none" :aria-label="$t('album.edit.title')">
       <button
         v-for="tab in ['general', 'exclusions']"

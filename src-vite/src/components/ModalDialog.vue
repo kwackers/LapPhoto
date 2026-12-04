@@ -44,11 +44,13 @@
 import { ref, onMounted, onBeforeUnmount, onUnmounted, nextTick } from 'vue';
 import { IconClose } from '@/common/icons';
 import TButton from '@/components/TButton.vue';
+import { fitDialogPosition } from '@/common/dialogPosition';
 
 defineOptions({ inheritAttrs: false });
 
 const props = defineProps({
   hideClose: Boolean,
+  keepInViewport: Boolean,
   title: { 
     type: String, 
     required: true
@@ -126,6 +128,12 @@ const dragMove = (event: MouseEvent) => {
       if (newX > maxX) newX = maxX;
       if (newY < minY) newY = minY;
       if (newY > maxY) newY = maxY;
+      if (props.keepInViewport) {
+        const fitted = fitDialogPosition({ x: newX, y: newY },
+          { width: boxWidth, height: boxHeight }, { width: windowWidth, height: windowHeight });
+        newX = fitted.x;
+        newY = fitted.y;
+      }
     }
     
     x.value = newX;
@@ -196,6 +204,7 @@ function observeDialogSize() {
     if (sizeAnimation) return;
     const width = target.offsetWidth;
     const height = target.offsetHeight;
+    if (props.keepInViewport) clampPosition();
     if (!sizeAnimationReady) {
       // Ignore initial layout/content settling during the dialog's open transition.
       lastDialogWidth = width;
@@ -222,6 +231,7 @@ function observeDialogSize() {
       if (modalDialogRef.value) {
         lastDialogWidth = modalDialogRef.value.offsetWidth;
         lastDialogHeight = modalDialogRef.value.offsetHeight;
+        if (props.keepInViewport) clampPosition();
       }
     };
   });
@@ -273,6 +283,13 @@ const clampPosition = () => {
     const boxHeight = modalDialogRef.value.offsetHeight;
     const windowWidth = window.innerWidth;
     const windowHeight = window.innerHeight;
+    if (props.keepInViewport) {
+      const fitted = fitDialogPosition({ x: x.value, y: y.value },
+        { width: boxWidth, height: boxHeight }, { width: windowWidth, height: windowHeight });
+      x.value = fitted.x;
+      y.value = fitted.y;
+      return;
+    }
     const minX = -(boxWidth - visibleEdge);
     const maxX = windowWidth - visibleEdge;
     const minY = 0;
