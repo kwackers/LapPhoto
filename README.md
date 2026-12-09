@@ -31,6 +31,7 @@ Album roots cannot overlap within one library. If a holiday is already a separat
 ### Queued for the next combined build
 
 - [ ] Add **Confirm all on this page** and **Not a face—all on this page** actions to face review. Each stages the chosen action for eligible faces on the currently visible, filtered page. Individual choices can then be unticked or changed before **Apply**. Keep selections on other pages, and preserve the existing **Apply** / **Cancel** workflow without saving or refreshing when a bulk action is selected. Include this with the next set of changes rather than making a separate build for it.
+- [ ] Combine the person's **Review / correct faces** and **Review suggestions** menu entries into **Review Faces**. Use two tabs in the person review window: **Assigned faces** and **Suggested matches**. Assigned faces opens on unconfirmed matches and has a **Show confirmed faces** checkbox (a clearer replacement for **Show all faces** in this combined window). Suggested matches instead has **Include more tentative matches**. Keep these filters within their relevant tabs, with counts and pagination for the active tab. Share the photo grid, page-wide actions and **Apply** / **Cancel** footer. Retain pending choices across tab changes and show their combined pending count; switching tabs must not save or discard decisions. Page-wide actions affect only the active tab's visible page. Queue this with the other changes for the next combined build.
 
 ---
 
