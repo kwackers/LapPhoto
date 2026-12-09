@@ -16,6 +16,8 @@ For statues, paintings or other false detections, open **Review faces** (or **Re
 
 Face review starts with no actions selected. Choose one action per face, or click that choice again to clear it. **Correct** stages the chosen person or manual unassignment. Selections carry across pages; **Apply** saves the batch together, while **Cancel** discards it. Reviewing a photo or choosing an action keeps the grid in place.
 
+Review faces opens on **unconfirmed faces**. Tick **Show all faces** to inspect or correct confirmed matches. The face count and pages follow this filter, and pending choices are retained when it changes.
+
 The folder-tree performance and scrolling changes adapt [upstream PR #618](https://github.com/julyx10/lap/pull/618), retaining this fork's nested selections and library guards.
 
 ### Add a large collection in stages

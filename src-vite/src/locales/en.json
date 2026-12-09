@@ -330,6 +330,8 @@
     }
   },
   "face_review": {
+    "show_all": "Show all faces",
+    "no_unconfirmed": "No unconfirmed faces to review. Select Show all faces to include confirmed faces.",
     "view_photo": "View photo and highlight this face",
     "selected_face": "Selected face",
     "view_photo_for": "View {file} and highlight this face",

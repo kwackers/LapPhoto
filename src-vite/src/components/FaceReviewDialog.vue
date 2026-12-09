@@ -2,6 +2,8 @@
   <ModalDialog class="w-[920px] h-[min(700px,90dvh)]" :title="title" :hideClose="saving" @cancel="close">
     <p class="mb-3 text-sm">{{ notFaces ? $t('people_control.not_faces_hint') : suggestions ? $t('face_review.suggestions_hint', { person: person?.name }) : $t('face_review.faces_hint') }}</p>
     <p class="mb-3 text-xs opacity-70">{{ $t('face_review.batch_hint') }}</p>
+    <FaceReviewChoice v-if="!suggestions && !notFaces" class="mb-3 text-sm self-start" :checked="showConfirmed"
+      :disabled="saving || loading" :label="$t('face_review.show_all')" @toggle="showConfirmed = !showConfirmed" />
     <label v-if="suggestions" class="mb-3 flex items-center gap-2 text-sm">
       <input v-model="tentative" type="checkbox" class="checkbox checkbox-sm" :disabled="saving || loading" />{{ $t('face_review.tentative') }}
     </label>
@@ -13,7 +15,7 @@
     </div>
     <p v-if="error" role="alert" class="mb-3 text-error">{{ error }}</p>
     <p v-if="loading && !faces.length" class="flex-1 flex items-center justify-center py-12 text-center">{{ $t('tooltip.loading') }}</p>
-    <p v-else-if="!faces.length" class="flex-1 flex items-center justify-center py-12 text-center text-base-content/50">{{ suggestions ? $t('face_review.no_suggestions') : $t('face_review.no_faces') }}</p>
+    <p v-else-if="!faces.length" class="flex-1 flex items-center justify-center py-12 text-center text-base-content/50">{{ suggestions ? $t('face_review.no_suggestions') : !notFaces && !showConfirmed ? $t('face_review.no_unconfirmed') : $t('face_review.no_faces') }}</p>
     <div v-else ref="grid" :aria-busy="loading" class="grid grid-cols-2 md:grid-cols-4 auto-rows-max gap-3 overflow-y-auto flex-1 min-h-0 p-1">
       <article v-for="face in faces" :key="face.id" class="p-3 rounded-box bg-base-100/50 flex flex-col gap-2" :class="pending[face.id] ? 'ring-1 ring-primary' : ''">
         <button type="button" class="w-full h-32 rounded-box bg-base-300/50 flex items-center justify-center cursor-zoom-in focus-visible:outline-2 focus-visible:outline-primary"
@@ -86,6 +88,7 @@ const hasMore = ref(false);
 const loading = ref(false);
 const saving = ref(false);
 const tentative = ref(false);
+const showConfirmed = ref(false);
 const error = ref('');
 const editing = ref<ReviewFace | null>(null);
 const viewingPhoto = ref<ReviewFace | null>(null);
@@ -104,11 +107,12 @@ async function load(resetScroll = false) {
     const thresholds = config.faceClusterThresholds || [0.35, 0.45, 0.55, 0.65];
     const distance = Number(thresholds[config.settings.face?.clusterThresholdIndex ?? 2] ?? 0.55);
     const result = await getFaceReview(libraryId, { personId: props.person?.id ?? null, fileId: props.fileId ?? null,
-      suggestions: !!props.suggestions, notFaces: !!props.notFaces, offset: offset.value, limit: PAGE_SIZE,
+      suggestions: !!props.suggestions, notFaces: !!props.notFaces, showConfirmed: showConfirmed.value, offset: offset.value, limit: PAGE_SIZE,
       maxDistance: tentative.value ? 0.8 : Math.min(0.75, distance + 0.1) });
     if (!current() || seq !== request) return;
     total.value = result.total; hasMore.value = result.has_more;
-    if (!result.faces.length && offset.value > 0) { offset.value = Math.max(0, offset.value - PAGE_SIZE); await load(true); return; }
+    const lastOffset = Math.max(0, (Math.ceil(result.total / PAGE_SIZE) - 1) * PAGE_SIZE);
+    if (offset.value > lastOffset) { offset.value = lastOffset; await load(true); return; }
     faces.value = result.faces;
     thumbnails.value = Object.fromEntries(faces.value.filter(face => thumbnails.value[face.id]).map(face => [face.id, thumbnails.value[face.id]]));
     await nextTick();
@@ -169,6 +173,7 @@ function close() {
   if (!saving.value && !editing.value && !viewingPhoto.value) { pending.value = {}; emit('close'); }
 }
 watch(tentative, () => { offset.value = 0; void load(true); });
+watch(showConfirmed, () => { offset.value = 0; void load(true); });
 watch(() => libConfig._libraryId, () => emit('close'));
 function key(event: KeyboardEvent) {
   if (event.key === 'Escape' && ui.isInputActive('FaceReview')) { event.preventDefault(); close(); }

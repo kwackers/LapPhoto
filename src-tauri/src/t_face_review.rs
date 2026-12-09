@@ -28,6 +28,8 @@ pub struct ReviewRequest {
     pub max_distance: Option<f32>,
     #[serde(default)]
     pub not_faces: bool,
+    #[serde(default)]
+    pub show_confirmed: bool,
 }
 #[derive(Serialize)]
 pub struct ReviewPage {
@@ -188,6 +190,9 @@ pub fn page(conn: &Connection, request: &ReviewRequest) -> Result<ReviewPage, St
             (Some(person), None) => r.face.person_id == Some(person),
             (None, None) => request.not_faces || r.face.person_id.is_none(),
         });
+        if !request.not_faces && !request.show_confirmed {
+            rows.retain(|r| !r.face.confirmed);
+        }
     }
     let total = rows.len();
     let limit = request.limit.clamp(1, 60);
@@ -705,6 +710,7 @@ mod tests {
             limit: 36,
             max_distance: Some(0.65),
             not_faces: false,
+            show_confirmed: false,
         }
     }
     fn correction(id: i64, old: Option<i64>, action: &str, person: Option<i64>) -> FaceEdit {
@@ -717,6 +723,62 @@ mod tests {
             new_name: None,
             expected_name: None,
         }
+    }
+    #[test]
+    fn ordinary_review_defaults_to_unconfirmed_and_show_all_does_not_change_decisions() {
+        let conn = fixture();
+        let mut review: ReviewRequest = serde_json::from_value(serde_json::json!({
+            "personId":1,"fileId":null,"suggestions":false,"offset":0,"limit":36
+        })).unwrap();
+        assert!(!review.show_confirmed);
+        assert_eq!(page(&conn,&review).unwrap().total,0);
+        review.show_confirmed=true;
+        let all=page(&conn,&review).unwrap();
+        assert_eq!(all.faces.iter().map(|f|f.id).collect::<Vec<_>>(),vec![1,5]);
+        assert!(all.faces.iter().all(|f|f.confirmed));
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM faces",[],|r|r.get::<_,i64>(0)).unwrap(),5);
+        assert_eq!(conn.query_row("SELECT SUM(confirmed) FROM faces",[],|r|r.get::<_,i64>(0)).unwrap(),3);
+    }
+    #[test]
+    fn confirmation_filter_runs_before_pagination_and_counts() {
+        let conn=fixture();
+        for id in 100..180 {
+            conn.execute("INSERT INTO faces(id,file_id,person_id,confirmed,bbox) VALUES(?1,1,3,?2,'{}')",params![id,id%2==0]).unwrap();
+        }
+        let mut review=request();review.suggestions=false;review.person_id=Some(3);review.offset=5;review.limit=7;
+        let unconfirmed=page(&conn,&review).unwrap();
+        assert_eq!(unconfirmed.total,41);
+        assert_eq!(unconfirmed.faces.len(),7);
+        assert!(unconfirmed.has_more);
+        assert!(unconfirmed.faces.iter().all(|f|!f.confirmed));
+        review.show_confirmed=true;
+        let all=page(&conn,&review).unwrap();
+        assert_eq!(all.total,81);
+        assert_eq!(all.faces.len(),7);
+        assert!(all.faces.iter().any(|f|f.confirmed));
+    }
+    #[test]
+    fn confirming_a_face_removes_it_from_the_unconfirmed_review_but_keeps_it_available_in_all() {
+        let mut conn=fixture();
+        let mut review=request();review.suggestions=false;review.person_id=Some(3);
+        assert_eq!(page(&conn,&review).unwrap().faces[0].id,2);
+        edit(&mut conn,&[correction(2,Some(3),"confirm",Some(3))]).unwrap();
+        assert_eq!(page(&conn,&review).unwrap().total,0);
+        review.show_confirmed=true;
+        let all=page(&conn,&review).unwrap();
+        assert_eq!(all.total,1);assert!(all.faces[0].confirmed);
+    }
+    #[test]
+    fn photo_review_filters_confirmations_but_rejected_regions_remain_restorable() {
+        let mut conn=fixture();
+        let mut review=request();review.suggestions=false;review.person_id=None;review.file_id=Some(4);
+        assert_eq!(page(&conn,&review).unwrap().faces.iter().map(|f|f.id).collect::<Vec<_>>(),vec![4]);
+        review.show_confirmed=true;
+        assert_eq!(page(&conn,&review).unwrap().total,2);
+        edit(&mut conn,&[correction(5,Some(1),"not_face",None)]).unwrap();
+        review.not_faces=true;review.show_confirmed=false;
+        let rejected=page(&conn,&review).unwrap();
+        assert_eq!(rejected.total,1);assert_eq!(rejected.faces[0].id,5);assert!(rejected.faces[0].confirmed);
     }
     #[test]
     fn suggestions_exclude_confirmed_faces_and_occupied_photos_and_remember_no() {

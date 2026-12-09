@@ -43,15 +43,16 @@ async function fixture(t, { props = {}, rows = [face(1), face(2)], save, name = 
     listen: async (_name, callback) => { changed = callback; return () => {}; },
     getFaceReview: async (library, request) => {
       calls.pages.push([library, request]);
-      return { total: rows.length, has_more: request.offset + request.limit < rows.length,
-        faces: structuredClone(rows.slice(request.offset, request.offset + request.limit)) };
+      const visible = props.suggestions || props.notFaces || request.showConfirmed ? rows : rows.filter(row => !row.confirmed);
+      return { total: visible.length, has_more: request.offset + request.limit < visible.length,
+        faces: structuredClone(visible.slice(request.offset, request.offset + request.limit)) };
     },
     getFaceReviewThumbnail: async () => null,
     getFacePersonTargets: async (...args) => { calls.targets.push(args); return [{ id: 9, name: 'Dawn' }]; },
     editFaces: async (...args) => { calls.writes.push(JSON.parse(JSON.stringify(args))); if (save) await save(...args); },
   };
   const exposed = name === 'FaceReviewDialog'
-    ? 'pending,pendingCount,faces,grid,offset,loading,saving,error,editing,viewingPhoto,toggle,isSelected,corrected,correctionLabel,selectShown,changePage,apply,close,load'
+    ? 'pending,pendingCount,faces,grid,total,hasMore,offset,loading,saving,error,editing,viewingPhoto,showConfirmed,toggle,isSelected,corrected,correctionLabel,selectShown,changePage,apply,close,load'
     : 'targets,search,selectedId,createNew,loading,save,unassign,close';
   const component = scope.run(() => new Function(...Object.keys(dependencies),
     components[name] + `\nreturn {${exposed}};`)(...Object.values(dependencies)));
@@ -62,7 +63,7 @@ async function fixture(t, { props = {}, rows = [face(1), face(2)], save, name = 
 }
 
 test('choices start empty, replace each other and clear on a second click without writes or refreshes', async t => {
-  const f = await fixture(t, { rows: [face(1, { confirmed: true })] });
+  const f = await fixture(t, { rows: [face(1)] });
   f.grid.value = { scrollTop: 345 };
   const row = f.faces.value[0];
   assert.equal(f.pendingCount.value, 0);
@@ -234,4 +235,59 @@ test('the batch bound allows clearing and replacing existing choices', async t =
   assert.equal(f.isSelected(face(1), 'not_face'), true);
   f.toggle(face(1), 'not_face');
   assert.equal(f.pendingCount.value, review.MAX_FACE_REVIEW_EDITS - 1);
+});
+
+test('review defaults to unconfirmed faces with accurate counts, and Show all includes confirmed matches', async t => {
+  const rows = Array.from({ length: 72 }, (_, i) => face(i + 1, { confirmed: i < 36 }));
+  const f = await fixture(t, { rows });
+  assert.equal(f.showConfirmed.value, false);
+  assert.equal(f.calls.pages[0][1].showConfirmed, false);
+  assert.equal(f.total.value, 36);
+  assert.equal(f.hasMore.value, false);
+  assert.equal(f.faces.value[0].id, 37);
+  f.showConfirmed.value = true; await flush();
+  assert.equal(f.calls.pages.at(-1)[1].showConfirmed, true);
+  assert.equal(f.total.value, 72);
+  assert.equal(f.faces.value[0].confirmed, true);
+  assert.equal(f.pendingCount.value, 0);
+  assert.deepEqual(f.calls.writes, []);
+});
+
+test('changing the confirmation filter resets the page and preserves pending choices and their source revisions', async t => {
+  const rows = Array.from({ length: 108 }, (_, i) => face(i + 1, { confirmed: i < 36 }));
+  const f = await fixture(t, { rows });
+  f.changePage(1); await flush();
+  const row = f.faces.value[0];
+  f.toggle(row, 'not_face');
+  f.showConfirmed.value = true; await flush();
+  assert.equal(f.offset.value, 0);
+  assert.equal(f.calls.pages.at(-1)[1].offset, 0);
+  assert.equal(f.pending.value[row.id].revision, row.revision);
+  assert.equal(f.pendingCount.value, 1);
+  f.showConfirmed.value = false; await flush();
+  f.changePage(1); await flush();
+  assert.equal(f.isSelected(f.faces.value[0], 'not_face'), true);
+  assert.deepEqual(f.calls.writes, []);
+});
+
+test('applying confirmations removes them from the default review and jumps directly to a valid page', async t => {
+  const rows = Array.from({ length: 108 }, (_, i) => face(i + 1));
+  const f = await fixture(t, { rows, save: async (_library, edits) => {
+    for (const edit of edits) rows.find(row => row.id === edit.faceId).confirmed = true;
+  } });
+  for (let page = 0; page < 3; page++) {
+    for (const row of f.faces.value) f.toggle(row, 'confirm');
+    if (page < 2) { f.changePage(1); await flush(); }
+  }
+  assert.equal(f.pendingCount.value, 108);
+  await f.apply();
+  assert.equal(f.faces.value.length, 0);
+  assert.equal(f.total.value, 0);
+  assert.equal(f.offset.value, 0);
+  assert.equal(f.loading.value, false);
+  assert.equal(f.calls.writes.length, 1);
+  assert.equal(f.calls.pages.length, 5);
+  f.showConfirmed.value = true; await flush();
+  assert.equal(f.total.value, 108);
+  assert.equal(f.faces.value[0].confirmed, true);
 });
