@@ -28,6 +28,10 @@ A checked folder includes its files and subfolders; a dash means only part of it
 
 Album roots cannot overlap within one library. If a holiday is already a separate album, adding its `Photos` parent requires a fresh library or consolidating those existing albums first.
 
+### Queued for the next combined build
+
+- [ ] Add **Confirm all on this page** and **Not a face—all on this page** actions to face review. Each stages the chosen action for eligible faces on the currently visible, filtered page. Individual choices can then be unticked or changed before **Apply**. Keep selections on other pages, and preserve the existing **Apply** / **Cancel** workflow without saving or refreshing when a bulk action is selected. Include this with the next set of changes rather than making a separate build for it.
+
 ---
 
 <div align="center">
