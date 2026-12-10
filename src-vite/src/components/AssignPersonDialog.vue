@@ -3,7 +3,7 @@
     :hideClose="saving" @cancel="close">
     <p class="mb-3 text-sm">{{ $t('person_assignment.hint') }}</p>
     <input ref="input" v-model="search" class="input w-full mb-3" maxlength="255" :disabled="saving || !!confirmTarget"
-      :aria-label="$t('face_review.find_person')" :placeholder="$t('face_review.find_person')" @keydown.enter.prevent="onEnter" />
+      :aria-label="$t('person_assignment.find_person')" :placeholder="$t('person_assignment.find_person')" @keydown.enter.prevent="onEnter" />
     <p v-if="loading" class="py-3 text-center">{{ $t('tooltip.loading') }}</p>
     <p v-else-if="!targets.length" class="py-3 text-center opacity-60">{{ $t('person_assignment.no_targets') }}</p>
     <div class="flex-1 min-h-0 overflow-y-auto space-y-1" :aria-label="$t('face_review.choose_person')" :aria-busy="loading">

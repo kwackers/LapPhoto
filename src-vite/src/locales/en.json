@@ -333,6 +333,7 @@
     "menu": "Assign to person…",
     "title": "Assign {person} to a person",
     "hint": "Choose the existing person this whole group belongs to. Search by name or #ID across all people in this library.",
+    "find_person": "Find an existing person by name or #ID",
     "no_targets": "No other people found. Try searching by name or #ID.",
     "choose": "Assign group…",
     "confirm_title": "Assign this whole group?",
