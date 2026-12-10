@@ -439,6 +439,7 @@ async fn main() {
             t_cmds::undo_person_merge,
             t_cmds::delete_person,
             t_cmds::set_person_ignored,
+            t_cmds::get_review_people,
             t_cmds::get_faces_for_file,
             t_af_area::get_af_areas,
             t_cmds::get_person_thumbnail,

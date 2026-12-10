@@ -19,6 +19,26 @@ export function faceEdit(face: ReviewFace, action: string, person?: { id: number
 export type FaceReviewEdit = ReturnType<typeof faceEdit>;
 export const MAX_FACE_REVIEW_EDITS = 1000;
 
+export interface ReviewPerson {
+  id: number;
+  name: string | null;
+  is_ignored?: boolean;
+  count?: number | null;
+}
+export interface ReviewPeopleView { sort: number; filter: string; search: string }
+
+// Pick neighbours from the old order, allowing for other removed identities.
+// Newly added matching people are a fallback when the old view has no survivors.
+export function personAfterIgnore(before: ReviewPerson[], after: ReviewPerson[], id: number) {
+  const remaining = after.filter(person => person.id !== id);
+  const index = before.findIndex(person => person.id === id);
+  const byId = new Map(remaining.map(person => [person.id, person]));
+  for (const person of [...before.slice(index + 1), ...before.slice(0, Math.max(0, index)).reverse()]) {
+    if (byId.has(person.id)) return byId.get(person.id);
+  }
+  return remaining[Math.min(Math.max(0, index), remaining.length - 1)];
+}
+
 // Keep thumbnail decoding bounded and discard late responses after a page/library change.
 export async function loadFaceThumbnails(
   faces: ReviewFace[], fetch: (id: number) => Promise<string | null>,

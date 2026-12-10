@@ -1,0 +1,63 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { ref, nextTick } from 'vue';
+import { parse } from '@vue/compiler-sfc';
+import ts from 'typescript';
+
+const source = await readFile(new URL('../src/components/Person.vue', import.meta.url), 'utf8');
+const { descriptor } = parse(source);
+const script = ts.createSourceFile('Person.ts', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+const names = ['selectReviewPerson', 'refreshReviewPeople'];
+const code = ts.transpile(script.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
+  .map(node => node.getFullText(script)).join('\n'), { target: ts.ScriptTarget.ES2022 });
+function fixture() {
+  const rows = Array.from({ length: 240 }, (_, i) => ({ id: i + 1, _libraryId: 'a' }));
+  const state = { selectedPerson: ref(rows[0]), allPersons: ref(rows.slice(0,100)), hasMorePersons: ref(true),
+    isLoadingPersons: ref(false), faceReview: ref({ person: rows[0] }), libConfig: { _libraryId: 'a' } };
+  const calls = [], scrolled = [];
+  let gate;
+  const deps = { ...state, isPersonMounted: true, nextTick,
+    selectPerson: person => { state.selectedPerson.value = person; },
+    loadPersons: async reset => {
+      calls.push(reset);
+      if (gate) await gate;
+      const offset = reset ? 0 : state.allPersons.value.length;
+      state.allPersons.value = reset ? rows.slice(0,100) : [...state.allPersons.value, ...rows.slice(offset,offset+100)];
+      state.hasMorePersons.value = state.allPersons.value.length < rows.length;
+    },
+    document: { getElementById: id => ({ scrollIntoView: () => scrolled.push(id) }) },
+  };
+  const component = new Function(...Object.keys(deps), `let reviewSelectionRequest=0;\n${code}\nreturn {selectReviewPerson,refreshReviewPeople};`)(...Object.values(deps));
+  return { ...state, ...component, calls, scrolled, gate: promise => { gate = promise; } };
+}
+test('review navigation expands the sidebar past its first page and scrolls to the selected person', async () => {
+  const f = fixture();
+  await f.selectReviewPerson({ id: 205, _libraryId: 'a' });
+  assert.equal(f.selectedPerson.value.id, 205);
+  assert.equal(f.allPersons.value.length, 240);
+  assert.deepEqual(f.calls, [true,false,false]);
+  assert.deepEqual(f.scrolled, ['person-205']);
+  f.calls.length = 0; await f.selectReviewPerson({ id: 206, _libraryId: 'a' });
+  assert.deepEqual(f.calls, []);
+});
+test('refresh after Apply or Ignore keeps a later selected person visible', async () => {
+  const f = fixture();
+  await f.selectReviewPerson({ id: 205, _libraryId: 'a' });
+  await f.refreshReviewPeople();
+  assert.equal(f.allPersons.value.some(row => row.id === 205), true);
+  assert.equal(f.scrolled.at(-1), 'person-205');
+});
+test('rapid navigation, closing review and library switches prevent stale scrolling', async () => {
+  for (const action of ['next','close','library']) {
+    const f = fixture();
+    let finish; f.gate(new Promise(resolve => { finish = resolve; }));
+    const old = f.selectReviewPerson({ id: 205, _libraryId: 'a' });
+    let newer;
+    if (action === 'next') newer = f.selectReviewPerson({ id: 206, _libraryId: 'a' });
+    if (action === 'close') f.faceReview.value = null;
+    if (action === 'library') f.libConfig._libraryId = 'b';
+    finish(); await old; await newer;
+    assert.deepEqual(f.scrolled, action === 'next' ? ['person-206'] : []);
+  }
+});

@@ -2218,6 +2218,11 @@ export async function mergePersons(sourceId, targetId, expectedName, libraryId) 
 export async function getFaceReview(libraryId, request) {
   return await invoke('get_face_review', { libraryId, request });
 }
+export async function getReviewPeople(libraryId, view) {
+  return invoke('get_review_people', { libraryId, request: {
+    sort: view.sort, search: view.search || '', filter: view.filter || 'all', offset: 0, limit: 100,
+  } });
+}
 export async function getFaceReviewThumbnail(libraryId, faceId) {
   return await invoke('get_face_review_thumbnail', { libraryId, faceId });
 }

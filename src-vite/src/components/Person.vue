@@ -173,8 +173,10 @@
 
   </div>
 
-  <FaceReviewDialog v-if="faceReview" :person="faceReview.person" :suggestions="faceReview.suggestions" :notFaces="faceReview.notFaces"
-    @close="faceReview = null" @changed="loadPersons(true, true)" />
+  <FaceReviewDialog v-if="faceReview" :person="faceReview.person" :notFaces="faceReview.notFaces"
+    :peopleView="{ sort: config.settings.personSort, filter: personFilter, search: personSearch.trim() }"
+    :indexing="isIndexing" @person-changed="selectReviewPerson"
+    @close="faceReview = null" @changed="refreshReviewPeople" />
   <MessageBox v-if="undoMerge && lastMerge" :title="$t('face_review.undo_title')"
     :message="$t('face_review.undo_message', { source: lastMerge.source_name, target: lastMerge.target_name }) + (lastMerge.blocked_reason ? '\n\n' + lastMerge.blocked_reason : '')"
     :OkText="$t('face_review.undo')" :cancelText="$t('msgbox.cancel')" :focusCancel="true"
@@ -285,7 +287,7 @@ const allPersons = ref<any[]>([]);
 const selectedPerson = ref<any>(null);
 const isRenamingPerson = ref(false);
 const originalPersonName = ref('');
-const faceReview = ref<{ person?: { id: number; name: string }; suggestions: boolean; notFaces?: boolean } | null>(null);
+const faceReview = ref<{ person?: any; notFaces?: boolean } | null>(null);
 const ignorePerson = ref<any>(null);
 const peopleSaving = ref(false);
 const personFilter = computed({
@@ -380,7 +382,7 @@ const clusterProgressText = computed(() => {
 
 const personPanelMenuItems = computed(() => [
   { label: t('people_control.review_not_faces'), icon: IconPerson, disabled: isIndexing.value || peopleSaving.value,
-    action: () => { faceReview.value = { suggestions: false, notFaces: true }; } },
+    action: () => { faceReview.value = { notFaces: true }; } },
   { label: t('face_review.undo_merge'), icon: IconUpdate, disabled: !lastMerge.value || isIndexing.value || undoSaving.value,
     action: () => { undoMerge.value = true; } },
   { label: '-', action: null },
@@ -406,11 +408,7 @@ const showResetFacesMsgbox = ref(false);
 const getMoreMenuItems = () => [
   {
     label: t('face_review.review_faces'), icon: IconPerson, disabled: isIndexing.value || renameState.busy,
-    action: () => { if (selectedPerson.value) faceReview.value = { person: { ...selectedPerson.value }, suggestions: false }; },
-  },
-  {
-    label: t('face_review.review_suggestions'), icon: IconPerson, disabled: isIndexing.value || renameState.busy || selectedPerson.value?.is_ignored,
-    action: () => { if (selectedPerson.value) faceReview.value = { person: { ...selectedPerson.value }, suggestions: true }; },
+    action: () => { if (selectedPerson.value) faceReview.value = { person: { ...selectedPerson.value } }; },
   },
   { label: '-', action: null },
   {
@@ -442,7 +440,7 @@ const getMoreMenuItems = () => [
 
 onMounted(async () => {
   const stopFaces = await listen<any>('faces-changed', event => {
-    if (event.payload?.library_id === libConfig._libraryId) { void loadPersons(true, true); void loadLastMerge(); }
+    if (event.payload?.library_id === libConfig._libraryId) { void refreshReviewPeople(); void loadLastMerge(); }
   });
   if (isPersonMounted) unlistenFacesChanged = stopFaces; else stopFaces();
   void loadLastMerge();
@@ -589,6 +587,32 @@ function selectPerson(person: any) {
   }
   libConfig.person.id = person.id;
   libConfig.person.name = person.name;
+}
+
+let reviewSelectionRequest = 0;
+async function selectReviewPerson(person: any, refresh = false) {
+  const libraryId = libConfig._libraryId;
+  if (!isPersonMounted || person._libraryId !== libraryId || !faceReview.value) return;
+  const requestId = ++reviewSelectionRequest;
+  const current = () => isPersonMounted && libraryId === libConfig._libraryId && requestId === reviewSelectionRequest
+    && !!faceReview.value && selectedPerson.value?.id === person.id;
+  selectPerson(person);
+  // Expand the sidebar only when navigation reaches beyond its loaded page.
+  if (refresh || isLoadingPersons.value || !allPersons.value.some(row => row.id === person.id)) await loadPersons(true, true);
+  while (current() && hasMorePersons.value && !allPersons.value.some(row => row.id === person.id)) {
+    const previousLength = allPersons.value.length;
+    await loadPersons(false);
+    if (allPersons.value.length <= previousLength) break;
+  }
+  if (!current()) return;
+  await nextTick();
+  if (current()) document.getElementById('person-' + person.id)?.scrollIntoView({ block: 'nearest' });
+}
+
+async function refreshReviewPeople() {
+  if (faceReview.value?.person && selectedPerson.value) {
+    await selectReviewPerson({ ...selectedPerson.value, _libraryId: libConfig._libraryId }, true);
+  } else await loadPersons(true, true);
 }
 
 async function handleRenamePerson() {

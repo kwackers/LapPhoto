@@ -9590,6 +9590,16 @@ impl Person {
     }
 
     pub(crate) fn get_page_with_conn(conn:&Connection, request:&PersonPageRequest) -> Result<PersonPage,String> {
+        Self::get_page_with_conn_options(conn, request, false)
+    }
+
+    pub(crate) fn get_review_people_with_conn(conn:&Connection, request:&PersonPageRequest) -> Result<Vec<Person>,String> {
+        Ok(Self::get_page_with_conn_options(conn, request, true)?.persons)
+    }
+
+    // Review navigation shares the sidebar's filtering and ordering. Return
+    // lightweight rows for the complete view without transferring thumbnails.
+    fn get_page_with_conn_options(conn:&Connection, request:&PersonPageRequest, review_people:bool) -> Result<PersonPage,String> {
         let people_filter=crate::t_people_state::person_filter(request.filter.as_deref().unwrap_or("all"))?;
         let limit = request.limit.clamp(1, 100);
         let search = request.search.trim();
@@ -9657,8 +9667,9 @@ impl Person {
             3 => "count DESC, p.name ASC, p.id ASC",
             _ => name_asc,
         };
+        let thumbnail_column = if review_people { "NULL" } else { "p.thumbnail" };
         let query = format!(
-            "SELECT p.id, p.name, COUNT(DISTINCT a.id) as count, p.thumbnail, p.is_named, p.is_ignored
+            "SELECT p.id, p.name, COUNT(DISTINCT a.id) as count, {thumbnail_column}, p.is_named, p.is_ignored
              FROM persons p
              JOIN faces f ON f.person_id = p.id
              JOIN afiles a ON a.id = f.file_id
@@ -9671,7 +9682,7 @@ impl Person {
         );
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
         let persons_iter = stmt
-            .query_map(params![search, search_pattern, (limit + 1) as i64, request.offset as i64], |row| {
+            .query_map(params![search, search_pattern, if review_people { -1 } else { (limit + 1) as i64 }, if review_people { 0 } else { request.offset as i64 }], |row| {
                 let thumb_data: Option<Vec<u8>> = row.get(3)?;
                 Ok(Self {
                     id: row.get(0)?,
@@ -9689,7 +9700,7 @@ impl Person {
         let mut persons = persons_iter
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        let has_more = persons.len() > limit;
+        let has_more = !review_people && persons.len() > limit;
         if has_more {
             persons.pop();
         }
@@ -11340,6 +11351,45 @@ mod tag_tree_query_tests {
 #[cfg(test)]
 mod album_filter_tests {
     use super::*;
+
+    #[test]
+    fn review_people_matches_complete_sidebar_order_and_scope_without_thumbnails() {
+        let conn=fixture();
+        conn.execute_batch("ALTER TABLE afolders ADD COLUMN is_excluded_from_search INTEGER DEFAULT 0;").unwrap();
+        crate::t_migration::migrate_person_groups(&conn).unwrap();
+        crate::t_migration::migrate_face_review(&conn).unwrap();
+        crate::t_migration::migrate_people_state(&conn).unwrap();
+        for id in 1..=150 {
+            conn.execute("INSERT INTO persons(id,name,is_named,is_ignored,thumbnail) VALUES(?1,?2,?3,?4,X'0102')",
+                params![id,format!("Person {id}"),id%2==0,id%11==0]).unwrap();
+            conn.execute("INSERT INTO faces(file_id,person_id) VALUES(2,?1)",params![id]).unwrap();
+            if id%3==0 { conn.execute("INSERT INTO faces(file_id,person_id) VALUES(3,?1)",params![id]).unwrap(); }
+        }
+        // Neither a rejected region nor an excluded album branch creates a review entry.
+        conn.execute_batch("INSERT INTO persons(id,name) VALUES(151,'Excluded'),(152,'Rejected');
+            INSERT INTO faces(file_id,person_id,is_not_face) VALUES(6,151,0),(2,152,1);").unwrap();
+        for sort in 0..=3 {
+            for filter in ["all","named","unknown","ignored"] {
+                for search in ["", "Person 1", "Person%", "Person_"] {
+                    let mut request=PersonPageRequest{sort,offset:0,limit:7,search:search.into(),filter:Some(filter.into()),refresh_summary:None};
+                    let mut expected=Vec::new();
+                    loop {
+                        let page=Person::get_page_with_conn(&conn,&request).unwrap();
+                        expected.extend(page.persons.iter().map(|row|(row.id,row.count)));
+                        if !page.has_more { break; }
+                        request.offset+=page.persons.len();
+                    }
+                    // The review roster is complete even when the caller has a page offset.
+                    request.offset=1000;
+                    let roster=Person::get_review_people_with_conn(&conn,&request).unwrap();
+                    assert_eq!(roster.iter().map(|row|(row.id,row.count)).collect::<Vec<_>>(),expected,
+                        "sort {sort}, filter {filter}, search {search}");
+                    assert!(roster.iter().all(|row|row.thumbnail.is_none()));
+                    if sort==0 && filter=="all" && search.is_empty() { assert!(roster.len()>100); }
+                }
+            }
+        }
+    }
 
     #[test]
     fn people_pages_filter_before_pagination_and_exclude_rejected_regions_and_excluded_folders() {

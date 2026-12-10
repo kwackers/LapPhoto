@@ -4946,6 +4946,14 @@ pub fn get_persons_page(request: PersonPageRequest) -> Result<PersonPage, String
         .map_err(|e| format!("Error while getting persons page: {}", e))
 }
 
+#[tauri::command]
+pub async fn get_review_people(library_id:String, request:PersonPageRequest) -> Result<Vec<Person>,String> {
+    tauri::async_runtime::spawn_blocking(move || with_current_library(&library_id, || {
+        let conn=t_sqlite::open_conn()?;
+        Person::get_review_people_with_conn(&conn,&request)
+    })).await.map_err(|error|error.to_string())?
+}
+
 /// rename a person
 #[tauri::command]
 pub fn rename_person(

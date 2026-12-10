@@ -25,8 +25,8 @@ const face = (id, overrides = {}) => ({
 });
 const flush = async () => { await nextTick(); await new Promise(resolve => setImmediate(resolve)); };
 
-async function fixture(t, { props = {}, rows = [face(1), face(2)], save, name = 'FaceReviewDialog' } = {}) {
-  const calls = { pages: [], writes: [], events: [], targets: [] };
+async function fixture(t, { props = {}, rows = [face(1), face(2)], save, roster, ignore, page, name = 'FaceReviewDialog' } = {}) {
+  const calls = { pages: [], writes: [], events: [], targets: [], people: [], ignores: [] };
   const mounted = [], unmounted = [];
   const libConfig = reactive({ _libraryId: 'library-a' });
   let changed;
@@ -43,16 +43,19 @@ async function fixture(t, { props = {}, rows = [face(1), face(2)], save, name = 
     listen: async (_name, callback) => { changed = callback; return () => {}; },
     getFaceReview: async (library, request) => {
       calls.pages.push([library, request]);
-      const visible = props.suggestions || props.notFaces || request.showConfirmed ? rows : rows.filter(row => !row.confirmed);
+      if (page) return page(library, request);
+      const visible = request.suggestions || props.notFaces || request.showConfirmed ? rows : rows.filter(row => !row.confirmed);
       return { total: visible.length, has_more: request.offset + request.limit < visible.length,
         faces: structuredClone(visible.slice(request.offset, request.offset + request.limit)) };
     },
     getFaceReviewThumbnail: async () => null,
     getFacePersonTargets: async (...args) => { calls.targets.push(args); return [{ id: 9, name: 'Dawn' }]; },
     editFaces: async (...args) => { calls.writes.push(JSON.parse(JSON.stringify(args))); if (save) await save(...args); },
+    getReviewPeople: async (...args) => { calls.people.push(args); return roster ? roster(...args) : props.person ? [props.person] : []; },
+    setPersonIgnored: async (...args) => { calls.ignores.push(args); if (ignore) await ignore(...args); },
   };
   const exposed = name === 'FaceReviewDialog'
-    ? 'pending,pendingCount,faces,grid,total,hasMore,offset,loading,saving,error,editing,viewingPhoto,showConfirmed,toggle,isSelected,corrected,correctionLabel,selectShown,changePage,apply,close,load'
+    ? 'pending,pendingCount,faces,grid,total,hasMore,offset,loading,saving,error,editing,viewingPhoto,showConfirmed,tentative,toggle,isSelected,corrected,correctionLabel,stagePage,changePage,apply,close,load,activePerson,person,reviewMode,suggestions,people,canMove,canIgnore,previousPerson,nextPerson,changeMode,movePerson,requestIgnore,confirmIgnore,confirmIgnoring,refreshNavigation,navigationError,ignoredAdvance,clearChoice'
     : 'targets,search,selectedId,createNew,loading,save,unassign,close';
   const component = scope.run(() => new Function(...Object.keys(dependencies),
     components[name] + `\nreturn {${exposed}};`)(...Object.values(dependencies)));
@@ -157,13 +160,13 @@ test('selections span pages and Apply sends one mixed batch, then refreshes once
   assert.deepEqual(f.calls.events, [['changed']]);
 });
 
-test('selecting remaining suggestions preserves explicit No and correction choices', async t => {
+test('page-wide confirmation replaces current-page choices and stages the suggestion target without saving', async t => {
   const f = await fixture(t, { props: { suggestions: true, person: { id: 8, name: 'Ally' } }, rows: [face(1), face(2), face(3)] });
   f.toggle(f.faces.value[0], 'reject');
   f.toggle(f.faces.value[1], 'correct');
   f.corrected(review.faceEdit(f.faces.value[1], 'unassign'));
-  f.selectShown(); f.selectShown();
-  assert.deepEqual(Object.values(f.pending.value).map(edit => edit.action), ['reject', 'unassign', 'confirm']);
+  f.stagePage('confirm'); f.stagePage('confirm');
+  assert.deepEqual(Object.values(f.pending.value).map(edit => edit.action), ['confirm', 'confirm', 'confirm']);
   assert.equal(f.pending.value[1].personId, 8);
   assert.equal(f.pending.value[3].personId, 8);
   assert.deepEqual(f.calls.writes, []);
@@ -290,4 +293,205 @@ test('applying confirmations removes them from the default review and jumps dire
   f.showConfirmed.value = true; await flush();
   assert.equal(f.total.value, 108);
   assert.equal(f.faces.value[0].confirmed, true);
+});
+
+test('bulk choices affect only the visible filtered page, allow exceptions and retain other pages', async t => {
+  const f = await fixture(t, { rows: Array.from({ length: 108 }, (_, i) => face(i + 1, { confirmed: i < 36 })) });
+  f.stagePage('confirm');
+  f.toggle(f.faces.value[0], 'confirm'); // Clear the exception.
+  f.toggle(f.faces.value[1], 'not_face');
+  assert.equal(f.pendingCount.value, 35);
+  assert.equal(f.pending.value[1], undefined); // Hidden confirmed face.
+  assert.equal(f.pending.value[37], undefined);
+  assert.equal(f.pending.value[38].action, 'not_face');
+  f.changePage(1); await flush();
+  f.stagePage('not_face');
+  assert.equal(f.pendingCount.value, 71);
+  assert.equal(f.pending.value[38].action, 'not_face');
+  assert.equal(f.pending.value[73].action, 'not_face');
+  assert.equal(f.calls.pages.length, 2);
+  assert.deepEqual(f.calls.writes, []);
+});
+
+test('a bulk choice that exceeds the batch limit stages nothing, including replacements', async t => {
+  const f = await fixture(t, { rows: [face(1), face(2000)] });
+  f.pending.value = Object.fromEntries(Array.from({ length: review.MAX_FACE_REVIEW_EDITS }, (_, i) =>
+    [i + 1, review.faceEdit(face(i + 1), 'not_face')]));
+  f.stagePage('confirm');
+  assert.equal(f.pendingCount.value, 1000);
+  assert.equal(f.pending.value[1].action, 'not_face');
+  assert.equal(f.pending.value[2000], undefined);
+  assert.match(f.error.value, /batch_limit/);
+});
+
+test('bulk confirmation skips unassigned faces and rejected regions', async t => {
+  const f = await fixture(t, { rows: [face(1, { person_id: null }), face(2)] });
+  f.stagePage('confirm');
+  assert.deepEqual(Object.keys(f.pending.value), ['2']);
+  const rejected = await fixture(t, { props: { notFaces: true }, rows: [face(1, { is_not_face: true })] });
+  rejected.stagePage('not_face'); rejected.stagePage('confirm');
+  assert.equal(rejected.pendingCount.value, 0);
+});
+
+test('tabs retain mixed choices, source revisions, filter options and one combined batch', async t => {
+  const f = await fixture(t, { props: { person: { id: 8, name: 'Ally' } }, rows: [face(1), face(2)] });
+  f.showConfirmed.value = true; await flush();
+  f.toggle(f.faces.value[0], 'not_face');
+  f.changeMode('suggestions'); await flush();
+  assert.equal(f.calls.pages.at(-1)[1].suggestions, true);
+  f.tentative.value = true; await flush();
+  f.toggle(f.faces.value[1], 'reject');
+  f.changeMode('assigned'); await flush();
+  assert.equal(f.showConfirmed.value, true);
+  assert.equal(f.tentative.value, true);
+  assert.equal(f.pendingCount.value, 2);
+  assert.equal(f.isSelected(f.faces.value[1], 'reject'), true);
+  assert.equal(f.pending.value[2].personId, 8);
+  assert.equal(f.pending.value[2].expectedPersonId, 3);
+  assert.equal(f.pending.value[2].revision, 7);
+  assert.deepEqual(f.calls.writes, []);
+  await f.apply();
+  assert.equal(f.calls.writes.length, 1);
+  assert.deepEqual(f.calls.writes[0][1].map(edit => edit.action), ['not_face', 'reject']);
+  assert.equal(f.pendingCount.value, 0);
+});
+
+const person = id => ({ id, name: `Person ${id}`, is_ignored: false });
+test('person navigation follows the complete supplied view beyond 100 and preserves tab filters', async t => {
+  const people = Array.from({ length: 140 }, (_, i) => person(i + 1));
+  const f = await fixture(t, { props: { person: people[99], peopleView: { sort: 1, filter: 'named', search: 'Trip' } }, roster: () => people });
+  assert.deepEqual(f.calls.people[0], ['library-a', { sort: 1, filter: 'named', search: 'Trip' }]);
+  f.showConfirmed.value = true; await flush();
+  f.changeMode('suggestions'); await flush();
+  f.tentative.value = true; await flush();
+  await f.movePerson(1);
+  assert.equal(f.person.value.id, 101);
+  assert.equal(f.reviewMode.value, 'suggestions');
+  assert.equal(f.showConfirmed.value, true);
+  assert.equal(f.tentative.value, true);
+  assert.equal(f.calls.pages.at(-1)[1].personId, 101);
+  assert.equal(f.calls.pages.at(-1)[1].offset, 0);
+  assert.deepEqual(f.calls.events.at(-1), ['person-changed', { ...people[100], _libraryId: 'library-a' }]);
+  await f.movePerson(-1); assert.equal(f.person.value.id, 100);
+});
+
+test('person navigation has no wrap and pending choices block moving and ignoring until applied', async t => {
+  const people = [person(1), person(2)];
+  const f = await fixture(t, { props: { person: people[0] }, roster: () => people });
+  assert.equal(f.previousPerson.value, undefined);
+  await f.movePerson(-1); assert.equal(f.person.value.id, 1);
+  f.toggle(f.faces.value[0], 'confirm');
+  await f.movePerson(1); f.requestIgnore();
+  assert.equal(f.canMove.value, false); assert.equal(f.canIgnore.value, false);
+  assert.equal(f.person.value.id, 1); assert.equal(f.confirmIgnoring.value, false);
+  await f.apply(); await f.movePerson(1);
+  assert.equal(f.person.value.id, 2); assert.equal(f.nextPerson.value, undefined);
+  await f.movePerson(1); assert.equal(f.person.value.id, 2);
+});
+
+for (const [index, expected] of [[0, 2], [1, 3], [2, 2]]) {
+  test(`Ignore confirms only the reviewed group and advances correctly from position ${index}`, async t => {
+    let people = [person(1), person(2), person(3)];
+    const f = await fixture(t, { props: { person: people[index] }, roster: () => people,
+      ignore: (_library, target) => { people = people.filter(row => row.id !== target.id); } });
+    f.changeMode('suggestions'); await flush();
+    f.requestIgnore(); assert.equal(f.confirmIgnoring.value, true);
+    assert.deepEqual(f.calls.ignores, []); // Opening confirmation has no side effects.
+    f.confirmIgnoring.value = false; // Cancel the existing confirmation.
+    assert.equal(f.person.value.id, index + 1);
+    f.requestIgnore(); await f.confirmIgnore();
+    assert.equal(f.calls.ignores.length, 1);
+    assert.deepEqual(f.calls.ignores[0], ['library-a', person(index + 1), true]);
+    assert.equal(f.person.value.id, expected);
+    assert.equal(f.reviewMode.value, 'suggestions');
+    assert.deepEqual(f.calls.writes, []); // Unaccepted suggested faces are not changed.
+    assert.equal(f.calls.events.some(event => event[0] === 'close'), false);
+  });
+}
+
+test('ignoring the only person closes review even if the refreshed view contains that ignored row', async t => {
+  const target = person(1);
+  const f = await fixture(t, { props: { person: target }, roster: () => [target] });
+  f.requestIgnore(); await f.confirmIgnore();
+  assert.equal(f.calls.events.filter(event => event[0] === 'close').length, 1);
+});
+
+test('failed Ignore leaves review open and exposes the error without changing faces', async t => {
+  const f = await fixture(t, { props: { person: person(1) }, ignore: () => { throw Error('Person changed'); } });
+  f.requestIgnore(); await f.confirmIgnore();
+  assert.match(f.error.value, /Person changed/);
+  assert.equal(f.person.value.is_ignored, false);
+  assert.equal(f.confirmIgnoring.value, false);
+  assert.deepEqual(f.calls.events, []);
+  assert.deepEqual(f.calls.writes, []);
+});
+
+test('if the list refresh fails after Ignore, Retry advances without repeating the committed Ignore', async t => {
+  let fail = false;
+  const f = await fixture(t, { props: { person: person(1) }, roster: () => {
+    if (fail) throw Error('List unavailable');
+    return [person(1), person(2)];
+  }, ignore: () => { fail = true; } });
+  f.requestIgnore(); await f.confirmIgnore();
+  assert.match(f.navigationError.value, /List unavailable/);
+  assert.equal(f.canMove.value, false);
+  assert.equal(f.ignoredAdvance.value.id, 1);
+  assert.equal(f.calls.events.some(event => event[0] === 'close'), false);
+  fail = false; await f.refreshNavigation();
+  assert.equal(f.person.value.id, 2);
+  assert.equal(f.ignoredAdvance.value, null);
+  assert.equal(f.calls.ignores.length, 1);
+});
+
+test('duplicate Ignore and library changes cannot act on another catalogue', async t => {
+  let finish;
+  const f = await fixture(t, { props: { person: person(1) }, ignore: () => new Promise(resolve => { finish = resolve; }) });
+  f.requestIgnore(); const ignoring = f.confirmIgnore();
+  await f.confirmIgnore(); f.close();
+  assert.equal(f.calls.ignores.length, 1);
+  f.libConfig._libraryId = 'library-b'; await flush();
+  finish(); await ignoring;
+  assert.equal(f.calls.events.filter(event => event[0] === 'close').length, 1);
+  assert.equal(f.calls.events.some(event => event[0] === 'person-changed'), false);
+  assert.equal(f.calls.people.length, 1);
+});
+
+test('late face responses from another person cannot replace the active person grid', async t => {
+  let finish;
+  const f = await fixture(t, { props: { person: person(1) }, roster: () => [person(1), person(2)],
+    page: async (_library, request) => {
+      if (request.personId === 1 && finish !== undefined) return new Promise(resolve => { finish = resolve; });
+      return { total: 1, has_more: false, faces: [face(request.personId)] };
+    } });
+  finish = true; const old = f.load();
+  // A completed newer request permits normal navigation; the old response stays delayed.
+  f.loading.value = false; await f.movePerson(1);
+  finish({ total: 1, has_more: false, faces: [face(999)] }); await old;
+  assert.equal(f.person.value.id, 2);
+  assert.equal(f.faces.value[0].id, 2);
+});
+
+test('the close button follows pending choices across tabs and returns to OK after Apply', async t => {
+  const source = await readFile(new URL('../src/components/FaceReviewDialog.vue', import.meta.url), 'utf8');
+  const { descriptor } = parse(source);
+  const closeButton = descriptor.template.content.match(/<button\b[^>]*@click="close"[^>]*>[\s\S]*?<\/button>/)[0];
+  const render = compile(closeButton);
+  const f = await fixture(t, { props: { person: person(1) } });
+  const label = () => {
+    const context = { $t: key => key, saving: f.saving.value, pendingCount: f.pendingCount.value, close: f.close };
+    const texts = [];
+    function visit(node) {
+      if (typeof node === 'string') texts.push(node);
+      else if (Array.isArray(node)) node.forEach(visit);
+      else if (node?.children) {
+        if (node.children.default) visit(node.children.default()); else visit(node.children);
+      }
+    }
+    visit(render(context, []));
+    return texts.find(text => text === 'msgbox.ok' || text === 'msgbox.cancel');
+  };
+  assert.equal(label(), 'msgbox.ok');
+  f.toggle(f.faces.value[0], 'confirm');
+  f.changeMode('suggestions'); await flush(); assert.equal(label(), 'msgbox.cancel');
+  await f.apply(); assert.equal(label(), 'msgbox.ok');
 });
