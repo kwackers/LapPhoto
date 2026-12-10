@@ -329,6 +329,18 @@
       }
     }
   },
+  "person_assignment": {
+    "menu": "Assign to person…",
+    "title": "Assign {person} to a person",
+    "hint": "Choose the existing person this whole group belongs to. Search by name or #ID across all people in this library.",
+    "no_targets": "No other people found. Try searching by name or #ID.",
+    "choose": "Assign group…",
+    "confirm_title": "Assign this whole group?",
+    "confirm_message": "Assign every face in “{source}” to “{target}”? This combines the groups under “{target}” and confirms the moved faces. Unaccepted suggestions and the destination's other face confirmations stay unchanged.\n\nYou can reverse this using People → Undo last person merge.",
+    "assign": "Assign group",
+    "assigned": "Group assigned to {person}. Undo is available from the People menu.",
+    "wait_indexing": "Wait for face indexing to finish before assigning this group."
+  },
   "face_review": {
     "assigned_tab": "Assigned faces",
     "suggested_tab": "Suggested matches",

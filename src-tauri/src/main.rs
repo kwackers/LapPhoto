@@ -430,6 +430,7 @@ async fn main() {
             t_cmds::get_persons_page,
             t_cmds::rename_person,
             t_cmds::merge_persons,
+            t_cmds::assign_person_group,
             t_cmds::get_face_review,
             t_cmds::get_face_review_thumbnail,
             t_cmds::get_face_photo_context,

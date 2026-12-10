@@ -2214,6 +2214,10 @@ export async function renamePerson(personId, name, libraryId, allowDuplicate = f
 export async function mergePersons(sourceId, targetId, expectedName, libraryId) {
   return await invoke('merge_persons', { sourceId, targetId, expectedName, libraryId });
 }
+export async function assignPersonGroup(libraryId, source, target) {
+  return invoke('assign_person_group', { libraryId, sourceId: source.id, expectedSourceName: source.name || '',
+    targetId: target.id, expectedTargetName: target.name || '' });
+}
 
 export async function getFaceReview(libraryId, request) {
   return await invoke('get_face_review', { libraryId, request });

@@ -8,16 +8,19 @@ import ts from 'typescript';
 const source = await readFile(new URL('../src/components/Person.vue', import.meta.url), 'utf8');
 const { descriptor } = parse(source);
 const script = ts.createSourceFile('Person.ts', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-const names = ['selectReviewPerson', 'refreshReviewPeople'];
+const names = ['selectReviewPerson', 'refreshReviewPeople', 'groupAssigned'];
 const code = ts.transpile(script.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
   .map(node => node.getFullText(script)).join('\n'), { target: ts.ScriptTarget.ES2022 });
 function fixture() {
   const rows = Array.from({ length: 240 }, (_, i) => ({ id: i + 1, _libraryId: 'a' }));
   const state = { selectedPerson: ref(rows[0]), allPersons: ref(rows.slice(0,100)), hasMorePersons: ref(true),
-    isLoadingPersons: ref(false), faceReview: ref({ person: rows[0] }), libConfig: { _libraryId: 'a' } };
-  const calls = [], scrolled = [];
+    isLoadingPersons: ref(false), faceReview: ref({ person: rows[0] }), libConfig: { _libraryId: 'a' },
+    assignPerson: ref(rows[0]), personFilter: ref('unknown'), personSearch: ref('Person 1') };
+  const calls = [], scrolled = [], events = [], notices = [];
   let gate;
   const deps = { ...state, isPersonMounted: true, nextTick,
+    clearTimeout, loadLastMerge: async () => events.push('history'), emit: event => events.push(event),
+    toast: { success: message => notices.push(message) }, t: key => key, getPersonDisplayName: person => person.name,
     selectPerson: person => { state.selectedPerson.value = person; },
     loadPersons: async reset => {
       calls.push(reset);
@@ -28,8 +31,8 @@ function fixture() {
     },
     document: { getElementById: id => ({ scrollIntoView: () => scrolled.push(id) }) },
   };
-  const component = new Function(...Object.keys(deps), `let reviewSelectionRequest=0;\n${code}\nreturn {selectReviewPerson,refreshReviewPeople};`)(...Object.values(deps));
-  return { ...state, ...component, calls, scrolled, gate: promise => { gate = promise; } };
+  const component = new Function(...Object.keys(deps), `let reviewSelectionRequest=0,personSearchTimer=null;\n${code}\nreturn {selectReviewPerson,refreshReviewPeople,groupAssigned};`)(...Object.values(deps));
+  return { ...state, ...component, calls, scrolled, events, notices, gate: promise => { gate = promise; } };
 }
 test('review navigation expands the sidebar past its first page and scrolls to the selected person', async () => {
   const f = fixture();
@@ -60,4 +63,21 @@ test('rapid navigation, closing review and library switches prevent stale scroll
     finish(); await old; await newer;
     assert.deepEqual(f.scrolled, action === 'next' ? ['person-206'] : []);
   }
+});
+test('whole-group assignment clears the old search, reveals the destination and refreshes Undo', async () => {
+  const f=fixture();
+  await f.groupAssigned({id:205,name:'Ally',is_named:true,_libraryId:'a'});
+  assert.equal(f.assignPerson.value,null);assert.equal(f.personFilter.value,'named');assert.equal(f.personSearch.value,'');
+  assert.equal(f.selectedPerson.value.id,205);assert.equal(f.allPersons.value.length,240);
+  assert.deepEqual(f.scrolled,['person-205']);assert.deepEqual(f.events,['history','editDataChanged']);
+  assert.equal(f.notices.length,1);
+});
+test('an old-library assignment cannot change the current selection or show success', async () => {
+  const f=fixture();
+  await f.groupAssigned({id:205,_libraryId:'b'});
+  assert.equal(f.selectedPerson.value.id,1);assert.deepEqual(f.calls,[]);assert.deepEqual(f.notices,[]);
+  let finish;f.gate(new Promise(resolve=>{finish=resolve;}));
+  const saving=f.groupAssigned({id:205,_libraryId:'a'});await nextTick();
+  f.libConfig._libraryId='b';finish();await saving;
+  assert.deepEqual(f.scrolled,[]);assert.deepEqual(f.notices,[]);
 });

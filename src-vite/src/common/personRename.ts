@@ -3,6 +3,8 @@ export interface PersonGroup {
   name: string | null;
   count?: number;
   thumbnail?: string | null;
+  is_ignored?: boolean;
+  is_named?: boolean;
 }
 
 export interface PersonRenameState {

@@ -173,6 +173,8 @@
 
   </div>
 
+  <AssignPersonDialog v-if="assignPerson" :source="assignPerson" :libraryId="assignPerson._libraryId" :indexing="isIndexing"
+    @close="assignPerson = null" @assigned="groupAssigned" />
   <FaceReviewDialog v-if="faceReview" :person="faceReview.person" :notFaces="faceReview.notFaces"
     :peopleView="{ sort: config.settings.personSort, filter: personFilter, search: personSearch.trim() }"
     :indexing="isIndexing" @person-changed="selectReviewPerson"
@@ -247,6 +249,7 @@
 import { ref, reactive, onMounted, onUnmounted, computed, nextTick, watch } from 'vue';
 import { listen } from '@tauri-apps/api/event';
 import FaceReviewDialog from '@/components/FaceReviewDialog.vue';
+import AssignPersonDialog from '@/components/AssignPersonDialog.vue';
 import { useI18n } from 'vue-i18n';
 import { config, libConfig } from '@/common/config';
 import { getPersonsPage, renamePerson, mergePersons, getLatestPersonMerge, undoPersonMerge, setPersonIgnored, indexFaces, cancelFaceIndex, isFaceIndexing, listenFaceIndexProgress, listenFaceIndexFinished, listenClusterProgress, resetFaces, getFaceStats } from '@/common/api';
@@ -288,6 +291,7 @@ const selectedPerson = ref<any>(null);
 const isRenamingPerson = ref(false);
 const originalPersonName = ref('');
 const faceReview = ref<{ person?: any; notFaces?: boolean } | null>(null);
+const assignPerson = ref<any>(null);
 const ignorePerson = ref<any>(null);
 const peopleSaving = ref(false);
 const personFilter = computed({
@@ -410,6 +414,15 @@ const getMoreMenuItems = () => [
     label: t('face_review.review_faces'), icon: IconPerson, disabled: isIndexing.value || renameState.busy,
     action: () => { if (selectedPerson.value) faceReview.value = { person: { ...selectedPerson.value } }; },
   },
+  {
+    label: t('person_assignment.menu'), icon: IconPerson,
+    disabled: isIndexing.value || peopleSaving.value || renameState.busy || !!renameState.pending || selectedPerson.value?.is_ignored,
+    action: () => {
+      if (!selectedPerson.value || selectedPerson.value.is_ignored || isIndexing.value) return;
+      cancelRenamePerson();
+      assignPerson.value = { ...selectedPerson.value, _libraryId: libConfig._libraryId };
+    },
+  },
   { label: '-', action: null },
   {
     label: localeMsg.value.menu?.person?.rename || 'Rename',
@@ -485,6 +498,7 @@ watch(() => config.settings.personSort, () => {
 });
 watch(personFilter, () => { cancelRenamePerson(); void loadPersons(true, true); });
 watch(() => libConfig._libraryId, () => {
+  assignPerson.value = null;
   ignorePerson.value = null; faceReview.value = null;
   personRename.invalidate(); selectedPerson.value = null;
   void loadPersons(true, true); void loadLastMerge(); void checkFaceStats();
@@ -615,6 +629,34 @@ async function refreshReviewPeople() {
   } else await loadPersons(true, true);
 }
 
+async function groupAssigned(person: any) {
+  if (!isPersonMounted || person._libraryId !== libConfig._libraryId) return;
+  assignPerson.value = null;
+  const libraryId = libConfig._libraryId;
+  const current = () => isPersonMounted && libraryId === libConfig._libraryId && selectedPerson.value?.id === person.id;
+  selectPerson(person);
+  // Move out of Unknown/search views that would hide the chosen destination.
+  personFilter.value = person.is_named ? 'named' : 'all';
+  personSearch.value = '';
+  await nextTick();
+  if (!current()) return;
+  if (personSearchTimer) clearTimeout(personSearchTimer);
+  personSearchTimer = null;
+  await loadPersons(true, true);
+  while (current() && hasMorePersons.value && !allPersons.value.some(row => row.id === person.id)) {
+    const previousLength = allPersons.value.length;
+    await loadPersons(false);
+    if (allPersons.value.length <= previousLength) break;
+  }
+  if (!current()) return;
+  await loadLastMerge();
+  if (!current()) return;
+  emit('editDataChanged');
+  toast.success(t('person_assignment.assigned', { person: getPersonDisplayName(person) }));
+  await nextTick();
+  if (current()) document.getElementById('person-' + person.id)?.scrollIntoView({ block: 'nearest' });
+}
+
 async function handleRenamePerson() {
   if (!isRenamingPerson.value) return;
   const personId = selectedPerson.value?.id;
@@ -715,6 +757,7 @@ async function checkFaceStats() {
 }
 
 useLibraryChangeRefresh(() => {
+  assignPerson.value = null;
   faceReview.value = null;
   undoMerge.value = false;
   lastMerge.value = null;

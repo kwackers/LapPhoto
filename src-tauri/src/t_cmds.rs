@@ -4992,6 +4992,21 @@ pub fn delete_person(person_id: i64) -> Result<usize, String> {
 }
 
 #[tauri::command]
+pub async fn assign_person_group(app_handle:tauri::AppHandle, library_id:String, source_id:i64,
+    expected_source_name:String, target_id:i64, expected_target_name:String,
+    status_state:State<'_,t_face::FaceIndexingStatus>)->Result<Person,String>{
+    let status=status_state.0.clone();
+    tauri::async_runtime::spawn_blocking(move||with_current_library(&library_id,||{
+        let running=status.lock().map_err(|e|e.to_string())?;
+        if *running{return Err("Wait for face indexing to finish before assigning people.".into());}
+        let mut conn=t_sqlite::open_conn()?;
+        let result=crate::t_person_merge_history::assign_group(&mut conn,source_id,&expected_source_name,target_id,&expected_target_name)?;
+        let _=app_handle.emit("faces-changed",serde_json::json!({"library_id":library_id,"file_ids":[]}));
+        Ok(result)
+    })).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
 pub fn set_person_ignored(app_handle:tauri::AppHandle, library_id:String, person_id:i64,
     expected_name:String, expected_ignored:bool, ignored:bool,
     status_state:State<t_face::FaceIndexingStatus>) -> Result<(),String> {

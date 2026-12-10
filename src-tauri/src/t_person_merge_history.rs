@@ -151,23 +151,36 @@ pub fn merge(
     to: i64,
     expected_name: &str,
 ) -> Result<Person, String> {
+    merge_group(conn, from, to, expected_name, None, true)
+}
+
+/// Explicit group assignment confirms the moved faces, preserving the target's
+/// other review decisions. It shares the existing merge history and Undo path.
+pub fn assign_group(conn: &mut Connection, from:i64, source_name:&str, to:i64, target_name:&str) -> Result<Person,String> {
+    merge_group(conn, from, to, target_name, Some(source_name), false)
+}
+
+fn merge_group(conn:&mut Connection, from:i64, to:i64, expected_name:&str, expected_source_name:Option<&str>, confirm_target:bool) -> Result<Person,String> {
     if from == to {
         return Err("Choose a different person group to merge into.".into());
     }
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let before = source(&tx, from)?;
+    if expected_source_name.is_some_and(|name| before.name.as_deref().unwrap_or("") != name) {
+        return Err("This group's name changed. Close Assign and choose the group again.".into());
+    }
     let target = source(&tx, to)?;
     let ignored:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM persons WHERE id IN (?1,?2) AND is_ignored=1)",params![from,to],|r|r.get(0)).map_err(|e|e.to_string())?;
     if ignored { return Err("Restore ignored people before merging them.".into()); }
     if target.name.as_deref().unwrap_or("").trim().to_lowercase()
         != expected_name.trim().to_lowercase()
     {
-        return Err("The other person's name changed. Please rename this group again.".into());
+        return Err("The destination person's name changed. Close this dialog and choose the person again.".into());
     }
     let faces = {
-        let mut stmt=tx.prepare("SELECT id,person_id,confirmed,last_merge_id FROM faces WHERE person_id=?1 OR (person_id=?2 AND confirmed=0) ORDER BY id").map_err(|e|e.to_string())?;
+        let mut stmt=tx.prepare("SELECT id,person_id,confirmed,last_merge_id FROM faces WHERE person_id=?1 OR (?3 AND person_id=?2 AND confirmed=0) ORDER BY id").map_err(|e|e.to_string())?;
         let rows = stmt
-            .query_map(params![from, to], |r| {
+            .query_map(params![from, to, confirm_target], |r| {
                 Ok(FaceBefore {
                     id: r.get(0)?,
                     person: r.get(1)?,
@@ -231,7 +244,7 @@ pub fn merge(
         }
     }
     tx.execute("DELETE FROM face_rejections WHERE person_id=?1 AND face_id IN (SELECT id FROM faces WHERE person_id IN (?1,?2))",params![to,from]).map_err(|e|e.to_string())?;
-    tx.execute("UPDATE faces SET person_id=?1,confirmed=1,review_revision=review_revision+1,last_merge_id=?2 WHERE person_id=?3 OR (person_id=?1 AND confirmed=0)",params![to,id,from]).map_err(|e|e.to_string())?;
+    tx.execute("UPDATE faces SET person_id=?1,confirmed=1,review_revision=review_revision+1,last_merge_id=?2 WHERE person_id=?3 OR (?4 AND person_id=?1 AND confirmed=0)",params![to,id,from,confirm_target]).map_err(|e|e.to_string())?;
     tx.execute("UPDATE persons SET is_manual=1 WHERE id=?1", [to])
         .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM persons WHERE id=?1", [from])
@@ -365,6 +378,50 @@ mod tests {
                 .unwrap(),
             2
         );
+    }
+
+    #[test]
+    fn whole_group_assignment_confirms_only_moved_faces_and_is_undoable_beyond_review_batch_limit() {
+        let mut conn=fixture();
+        conn.execute("UPDATE faces SET confirmed=0 WHERE id=3",[]).unwrap();
+        for id in 100..1300 {
+            conn.execute("INSERT INTO faces(id,file_id,person_id) VALUES(?1,?1,1)",[id]).unwrap();
+        }
+        let before=assignments(&conn);
+        let target_before=crate::t_person_groups::person(&conn,2).unwrap();
+        let result=assign_group(&mut conn,1,"Person 1",2,"Ally").unwrap();
+        assert_eq!(result.id,2);assert_eq!(result.name,target_before.name);assert_eq!(result.thumbnail,target_before.thumbnail);
+        assert_eq!(conn.query_row("SELECT count(*) FROM faces WHERE person_id=2 AND confirmed=1",[],|r|r.get::<_,i64>(0)).unwrap(),1202);
+        assert_eq!(conn.query_row("SELECT confirmed FROM faces WHERE id=3",[],|r|r.get::<_,bool>(0)).unwrap(),false);
+        assert_eq!(conn.query_row("SELECT person_id FROM faces WHERE id=5",[],|r|r.get::<_,Option<i64>>(0)).unwrap(),None);
+        let history=latest(&conn).unwrap().unwrap();assert!(history.can_undo);assert_eq!(history.face_count,1202);
+        undo(&mut conn,history.id).unwrap();assert_eq!(assignments(&conn),before);
+    }
+
+    #[test]
+    fn whole_group_assignment_rejects_stale_names_ignored_groups_and_self_assignment_atomically() {
+        let mut conn=fixture();let before=assignments(&conn);
+        for (from,name,to,target) in [(1,"Renamed",2,"Ally"),(1,"Person 1",2,"Renamed"),(1,"Person 1",1,"Person 1"),(99,"Missing",2,"Ally")] {
+            assert!(assign_group(&mut conn,from,name,to,target).is_err());assert_eq!(assignments(&conn),before);
+            assert!(latest(&conn).unwrap().is_none());
+        }
+        for ignored in [1,2] {
+            conn.execute("UPDATE persons SET is_ignored=1 WHERE id=?1",[ignored]).unwrap();
+            assert!(assign_group(&mut conn,1,"Person 1",2,"Ally").is_err());assert_eq!(assignments(&conn),before);
+            conn.execute("UPDATE persons SET is_ignored=0 WHERE id=?1",[ignored]).unwrap();
+        }
+    }
+
+    #[test]
+    fn assignment_undo_preserves_later_reviews_of_the_destinations_other_faces() {
+        let mut conn=fixture();
+        conn.execute("UPDATE faces SET confirmed=0 WHERE id=3",[]).unwrap();
+        assign_group(&mut conn,1,"Person 1",2,"Ally").unwrap();
+        conn.execute("UPDATE faces SET confirmed=1,review_revision=review_revision+1 WHERE id=3",[]).unwrap();
+        let history=latest(&conn).unwrap().unwrap();assert!(history.can_undo);
+        undo(&mut conn,history.id).unwrap();
+        assert!(conn.query_row("SELECT confirmed FROM faces WHERE id=3",[],|r|r.get::<_,bool>(0)).unwrap());
+        assert_eq!(conn.query_row("SELECT person_id FROM faces WHERE id=1",[],|r|r.get::<_,i64>(0)).unwrap(),1);
     }
     #[test]
     fn consecutive_merges_can_be_undone_in_reverse_order_with_rejections_intact() {

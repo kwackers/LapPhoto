@@ -12,6 +12,8 @@ Use the People dropdown to switch between **All people**, **Named people**, **Un
 
 Choose **Ignore person** from a group's menu to hide it from normal People views and match suggestions. Its identity and future matching appearances remain under **Ignored people**, where **Restore person** makes it visible again.
 
+To combine a whole group with someone already identified, right-click it and choose **Assign to person…**. Search for the destination by name or `#ID`, choose it and confirm **Assign group**. All faces belonging to the source group move together, including faces on other pages or in excluded folders. The moved faces are confirmed; unaccepted suggestions and the destination's other confirmation states are retained. The destination keeps its name and identity. Use the People panel menu's **Undo last person merge…** to reverse the assignment. Restore ignored people before assigning or merging them.
+
 For statues, paintings or other false detections, open **Review Faces** and choose **Not a face** on that individual region. Use the People panel menu's **Review rejected face regions** to inspect or restore it. These decisions survive normal indexing; the deliberate **Reset faces** command clears them along with other face data. Neither action removes photos.
 
 Choose **Review Faces…** from a person's menu. The **Assigned faces** tab starts with unconfirmed faces; **Show confirmed faces** includes confirmed matches. **Suggested matches** has its own **Include more tentative matches** option. Counts and pages follow the active tab and filter.
