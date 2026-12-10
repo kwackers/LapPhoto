@@ -466,33 +466,16 @@ pub fn photo_context(conn: &Connection, face_id: i64) -> Result<FacePhotoContext
     })
 }
 
-/// Crops only the cached image used by detection; opening review never downloads originals.
+/// Reuses a face crop, otherwise prefers a local original over the photo preview.
 pub fn thumbnail(conn: &Connection, face: i64) -> Result<Option<String>, String> {
-    let (file, bbox, width, height, orientation): (i64, String, Option<u32>, Option<u32>, i32) = conn
-        .query_row("SELECT f.file_id,f.bbox,a.width,a.height,COALESCE(a.e_orientation,1) FROM faces f JOIN afiles a ON a.id=f.file_id WHERE f.id=?1", [face], |r| {
-            Ok((r.get(0)?, r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))
-        })
-        .map_err(|e| e.to_string())?;
-    let Some(data) = crate::t_sqlite::AThumb::fetch(file)?.and_then(|t| t.thumb_data) else {
-        return Ok(None);
-    };
-    let image = image::load_from_memory(&data).map_err(|e| e.to_string())?;
-    let Some(crop) = crop_in_frame(&image, &bbox, width, height, orientation) else {
-        return Ok(None);
-    };
-    let mut bytes = std::io::Cursor::new(Vec::new());
-    crop.write_to(&mut bytes, image::ImageFormat::Jpeg)
-        .map_err(|e| e.to_string())?;
     use base64::Engine;
-    Ok(Some(
-        base64::engine::general_purpose::STANDARD.encode(bytes.into_inner()),
-    ))
+    Ok(crate::t_face_preview::thumbnail(conn,face)?.map(|bytes|base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 #[cfg(test)]
 fn crop(image: &image::DynamicImage, bbox: &str) -> Option<image::DynamicImage> {
     crop_in_frame(image, bbox, None, None, 1)
 }
-fn crop_in_frame(
+pub(crate) fn crop_in_frame(
     image: &image::DynamicImage,
     bbox: &str,
     width: Option<u32>,
@@ -516,13 +499,9 @@ fn crop_in_frame(
     if x >= image.width() || y >= image.height() {
         return None;
     }
-    Some(
-        image
-            .crop_imm(x, y, w.min(image.width() - x), h.min(image.height() - y))
-            .resize(180, 180, image::imageops::FilterType::Triangle)
-            .to_rgb8()
-            .into(),
-    )
+    let crop=image.crop_imm(x,y,w.min(image.width()-x),h.min(image.height()-y));
+    let crop=if crop.width().max(crop.height())>240{crop.resize(240,240,image::imageops::FilterType::Lanczos3)}else{crop};
+    Some(crop.to_rgb8().into())
 }
 
 // Shared by face crops and photo highlighting: both must use the same oriented frame.

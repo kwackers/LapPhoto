@@ -2,7 +2,7 @@
 use crate::t_sqlite::Person;
 use base64::{engine::general_purpose, Engine as _};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(serde::Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -117,12 +117,29 @@ pub fn save_clusters(
     clusters: &[(Option<i64>, Vec<i64>)],
 ) -> Result<(), String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
+    // Retain automatic identities whose complete face membership is unchanged.
+    // Their representative image is still valid; rebuilding it would decode the
+    // same original photo again after every incremental indexing pass.
+    let automatic = {
+        let mut stmt=tx.prepare("SELECT p.id,f.id FROM persons p LEFT JOIN faces f ON f.person_id=p.id AND f.is_not_face=0 WHERE p.is_manual=0 ORDER BY p.id,f.id").map_err(|e|e.to_string())?;
+        let rows=stmt.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<i64>>(1)?))).map_err(|e|e.to_string())?;
+        let mut members=HashMap::<i64,Vec<i64>>::new();
+        for row in rows { let (id,face)=row.map_err(|e|e.to_string())?;let group=members.entry(id).or_default();if let Some(face)=face{group.push(face);} }
+        members
+    };
+    let by_faces:HashMap<Vec<i64>,i64>=automatic.iter().filter(|(_,faces)|!faces.is_empty()).map(|(id,faces)|(faces.clone(),*id)).collect();
+    let reused:Vec<Option<i64>>=clusters.iter().map(|(manual,faces)|{
+        if manual.is_some(){return None;}
+        let mut key=faces.clone();key.sort_unstable();by_faces.get(&key).copied()
+    }).collect();
+    let retained:HashSet<i64>=reused.iter().flatten().copied().collect();
     tx.execute("UPDATE faces SET person_id=NULL WHERE confirmed=0 AND is_not_face=0 AND (person_id IS NULL OR person_id NOT IN (SELECT id FROM persons WHERE is_ignored=1))", [])
         .map_err(|e| e.to_string())?;
-    tx.execute("DELETE FROM persons WHERE is_manual=0", [])
-        .map_err(|e| e.to_string())?;
+    for id in automatic.keys().filter(|id|!retained.contains(id)) {
+        tx.execute("DELETE FROM persons WHERE id=?1",[id]).map_err(|e|e.to_string())?;
+    }
     let mut automatic_number = 1;
-    for (manual_id, faces) in clusters {
+    for ((manual_id, faces),reused_id) in clusters.iter().zip(reused) {
         let id = if let Some(id) = manual_id {
             let manual: bool = tx
                 .query_row(
@@ -135,7 +152,7 @@ pub fn save_clusters(
                 return Err("A named person changed during clustering.".into());
             }
             *id
-        } else {
+        } else if let Some(id)=reused_id { id } else {
             let name = loop {
                 let name = format!("Person {automatic_number}");
                 automatic_number += 1;
@@ -199,6 +216,38 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(ids, vec![1, 3]);
+    }
+    #[test]
+    fn incremental_clustering_keeps_unchanged_automatic_identity_and_portrait() {
+        let mut conn=fixture();
+        conn.execute("UPDATE persons SET is_manual=1 WHERE id IN (2,3)",[]).unwrap();
+        save_clusters(&mut conn,&[(Some(2),vec![3]),(None,vec![2,1]),(Some(3),vec![4])]).unwrap();
+        let kept=person(&conn,1).unwrap();assert_eq!(kept.name.as_deref(),Some("Person 1"));assert_eq!(kept.thumbnail.as_deref(),Some("AQI="));
+        conn.execute("INSERT INTO faces(id,file_id) VALUES(5,15)",[]).unwrap();
+        save_clusters(&mut conn,&[(Some(2),vec![3]),(None,vec![1,5,2]),(Some(3),vec![4])]).unwrap();
+        assert!(person(&conn,1).is_err());
+        let assigned:i64=conn.query_row("SELECT person_id FROM faces WHERE id=5",[],|r|r.get(0)).unwrap();
+        assert!(person(&conn,assigned).unwrap().thumbnail.is_none());
+        assert_eq!(person(&conn,2).unwrap().thumbnail.as_deref(),Some("AwQ="));
+    }
+    #[test]
+    #[ignore = "requires a separate, consistent catalogue snapshot via LAP_THUMBNAIL_BENCHMARK_DB"]
+    fn benchmark_unchanged_catalogue_thumbnail_reuse() {
+        let source=std::path::PathBuf::from(std::env::var("LAP_THUMBNAIL_BENCHMARK_DB").expect("Snapshot path required"));
+        let path=std::env::temp_dir().join(format!("lap-thumbnail-benchmark-{}.db",uuid::Uuid::new_v4()));
+        std::fs::copy(source,&path).unwrap();let mut conn=Connection::open(&path).unwrap();
+        let before:Vec<(i64,Option<Vec<u8>>)>=conn.prepare("SELECT id,thumbnail FROM persons WHERE EXISTS(SELECT 1 FROM faces WHERE person_id=persons.id AND is_not_face=0) ORDER BY id").unwrap().query_map([],|r|Ok((r.get(0)?,r.get(1)?))).unwrap().collect::<Result<_,_>>().unwrap();
+        let groups={
+            let mut groups=HashMap::<i64,(bool,Vec<i64>)>::new();
+            let mut stmt=conn.prepare("SELECT p.id,p.is_manual,f.id FROM persons p JOIN faces f ON f.person_id=p.id WHERE f.is_not_face=0 ORDER BY p.id,f.id").unwrap();
+            for row in stmt.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,bool>(1)?,r.get::<_,i64>(2)?))).unwrap(){let (id,manual,face)=row.unwrap();groups.entry(id).or_insert_with(||(manual,vec![])).1.push(face);}
+            groups.into_iter().map(|(id,(manual,faces))|(manual.then_some(id),faces)).collect::<Vec<_>>()
+        };
+        let started=std::time::Instant::now();save_clusters(&mut conn,&groups).unwrap();
+        for (id,thumbnail) in &before {assert_eq!(&conn.query_row("SELECT thumbnail FROM persons WHERE id=?1",[id],|r|r.get::<_,Option<Vec<u8>>>(0)).unwrap(),thumbnail);}
+        let pending:i64=conn.query_row("SELECT count(*) FROM persons p WHERE is_ignored=0 AND (thumbnail IS NULL OR length(thumbnail)=0) AND EXISTS(SELECT 1 FROM faces f WHERE f.person_id=p.id AND f.is_not_face=0)",[],|r|r.get(0)).unwrap();
+        println!("Preserved {} group IDs and portraits; {} active portraits need generation; membership commit {:?}",before.len(),pending,started.elapsed());
+        drop(conn);std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn duplicate_rename_returns_all_matches_without_writing() {

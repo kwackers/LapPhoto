@@ -20,13 +20,11 @@ use crate::metadata::schema::CaptureField;
 use base64::{Engine, engine::general_purpose};
 use chrono::{Datelike, TimeZone};
 use exif::{In, Tag, Value};
-use image::{GenericImageView, ImageFormat};
 use rusqlite::{Connection, OptionalExtension, Result, ToSql, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Cursor;
 use std::ops::{Deref, DerefMut};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -185,14 +183,7 @@ impl Drop for ThumbGenerationGuard {
     }
 }
 
-/// Face Bounding Box struct (matching JSON storage)
-#[derive(Debug, Deserialize)]
-struct FaceBBox {
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-}
+
 
 /// Define the Album struct
 #[derive(Debug, Serialize, Deserialize)]
@@ -8160,7 +8151,7 @@ impl AThumb {
             files_removed: 0,
             bytes_freed: 0,
         };
-        for entry in WalkDir::new(cache_root).into_iter().filter_map(|entry| entry.ok()) {
+        for entry in WalkDir::new(cache_root).into_iter().filter_entry(|entry|entry.depth()!=1 || entry.file_name()!="face-previews").filter_map(|entry| entry.ok()) {
             if !entry.file_type().is_file()
                 || !entry.path().extension().and_then(|ext| ext.to_str())
                     .is_some_and(|ext| Self::CACHE_EXTENSIONS.contains(&ext))
@@ -9755,164 +9746,7 @@ impl Person {
             }
         };
 
-        // 2. Get face info and file info
-        let query = "
-            SELECT f.id, faces.bbox, f.width, f.height, f.e_orientation, f.name, fd.path
-            FROM faces 
-            JOIN afiles f ON faces.file_id = f.id
-            JOIN afolders fd ON f.folder_id = fd.id
-            WHERE faces.id = ?1
-        ";
-
-        let row: Result<
-            (
-                i64,
-                String,
-                Option<u32>,
-                Option<u32>,
-                Option<i32>,
-                String,
-                String,
-            ),
-            _,
-        > = conn.query_row(query, params![face_id], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-                row.get(5)?,
-                row.get(6)?,
-            ))
-        });
-
-        let (file_id, bbox_json, orig_w_opt, orig_h_opt, orientation_opt, file_name, folder_path) =
-            match row {
-                Ok(r) => r,
-                Err(_) => return Ok(None),
-            };
-
-        let bbox: FaceBBox = match serde_json::from_str(&bbox_json) {
-            Ok(b) => b,
-            Err(_) => return Ok(None),
-        };
-
-        let orientation = orientation_opt.unwrap_or(1); // Default to Normal
-
-        // 3. Load Image (Original or Thumbnail)
-        let full_path = std::path::Path::new(&folder_path).join(&file_name);
-
-        // Helper to load and rotate original image
-        let load_original = || -> Option<(image::DynamicImage, u32, u32)> {
-            if !t_utils::content_readable(&full_path.to_string_lossy()) { return None; }
-            let mut dyn_img = image::open(&full_path).ok()?;
-            dyn_img = match orientation {
-                3 => dyn_img.rotate180(),
-                6 => dyn_img.rotate90(),
-                8 => dyn_img.rotate270(),
-                _ => dyn_img,
-            };
-            let (w, h) = dyn_img.dimensions();
-            Some((dyn_img, w, h))
-        };
-
-        // Helper to load thumbnail from cache-backed thumbnail storage
-        let load_thumbnail = || -> Option<(image::DynamicImage, u32, u32)> {
-            let data = AThumb::fetch(file_id).ok()??.thumb_data?;
-            let img = image::load_from_memory(&data).ok()?;
-            let (w, h) = img.dimensions();
-            Some((img, w, h))
-        };
-
-        let (mut img, img_w, img_h) = match load_original().or_else(load_thumbnail) {
-            Some(res) => res,
-            None => return Ok(None),
-        };
-
-        // 4. Calculate Dimensions & BBox
-        let (ref_w, ref_h) = if let (Some(ow), Some(oh)) = (orig_w_opt, orig_h_opt) {
-            match orientation {
-                6 | 8 => (oh, ow),
-                _ => (ow, oh),
-            }
-        } else {
-            (img_w, img_h)
-        };
-
-        let transformed_bbox = if orig_w_opt.is_some() && orig_h_opt.is_some() {
-            let orig_w = orig_w_opt.unwrap();
-            let orig_h = orig_h_opt.unwrap();
-            match orientation {
-                6 => FaceBBox {
-                    x: orig_h as f32 - bbox.y - bbox.height,
-                    y: bbox.x,
-                    width: bbox.height,
-                    height: bbox.width,
-                },
-                8 => FaceBBox {
-                    x: bbox.y,
-                    y: orig_w as f32 - bbox.x - bbox.width,
-                    width: bbox.height,
-                    height: bbox.width,
-                },
-                3 => FaceBBox {
-                    x: orig_w as f32 - bbox.x - bbox.width,
-                    y: orig_h as f32 - bbox.y - bbox.height,
-                    width: bbox.width,
-                    height: bbox.height,
-                },
-                _ => bbox,
-            }
-        } else {
-            bbox
-        };
-
-        // 5. Crop and Resize
-        let scale_x = img_w as f32 / ref_w as f32;
-        let scale_y = img_h as f32 / ref_h as f32;
-        let expansion = 0.2;
-
-        let face_x = transformed_bbox.x * scale_x;
-        let face_y = transformed_bbox.y * scale_y;
-        let face_w = transformed_bbox.width * scale_x;
-        let face_h = transformed_bbox.height * scale_y;
-
-        let crop_x = (face_x - face_w * expansion).max(0.0) as u32;
-        let crop_y = (face_y - face_h * expansion).max(0.0) as u32;
-        let crop_w =
-            (face_w * (1.0 + 2.0 * expansion)).min((img_w.saturating_sub(crop_x)) as f32) as u32;
-        let crop_h =
-            (face_h * (1.0 + 2.0 * expansion)).min((img_h.saturating_sub(crop_y)) as f32) as u32;
-
-        if crop_w > 0 && crop_h > 0 && crop_x < img_w && crop_y < img_h {
-            // Use crop() for DynamicImage type consistency
-            let mut cropped = img.crop(
-                crop_x,
-                crop_y,
-                crop_w.min(img_w - crop_x),
-                crop_h.min(img_h - crop_y),
-            );
-
-            // Resize if too large
-            let max_thumb_size = 200;
-            if cropped.width() > max_thumb_size || cropped.height() > max_thumb_size {
-                cropped = cropped.resize(
-                    max_thumb_size,
-                    max_thumb_size,
-                    image::imageops::FilterType::Lanczos3,
-                );
-            }
-
-            // Encode to JPEG (with RGB8 conversion for transparency support)
-            let rgb_img = cropped.to_rgb8();
-            let mut buffer = Cursor::new(Vec::new());
-            if rgb_img.write_to(&mut buffer, ImageFormat::Jpeg).is_ok() {
-                return Ok(Some(buffer.into_inner()));
-            }
-        }
-
-        Ok(None)
+        crate::t_face_preview::thumbnail(conn, face_id)
     }
 
     /// Update thumbnail for a specific person
@@ -9944,31 +9778,33 @@ impl Person {
         Ok(())
     }
 
-    /// Update thumbnails for all persons (called after clustering)
-    pub fn update_all_thumbnails() -> Result<(), String> {
-        let conn = open_conn()?;
+    /// Generate only missing active-person portraits. Kept portraits are not
+    /// invalidated just because new folders were indexed.
+    pub fn update_missing_thumbnails(
+        progress: impl FnMut(usize,usize), cancelled: &impl Fn()->bool,
+    ) -> Result<(), String> {
+        let conn=open_conn()?;
+        Self::update_missing_thumbnails_with(&conn,Self::generate_thumbnail,progress,cancelled)
+    }
 
-        // Get all person IDs and their cover_face_ids
-        let mut stmt = conn
-            .prepare("SELECT id, cover_face_id FROM persons")
-            .map_err(|e| e.to_string())?;
-
-        let persons: Vec<(i64, Option<i64>)> = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-
-        // Generate and update thumbnail for each person
-        for (person_id, cover_face_id) in persons {
-            if let Ok(Some(thumbnail)) = Self::generate_thumbnail(&conn, person_id, cover_face_id) {
-                let _ = conn.execute(
-                    "UPDATE persons SET thumbnail = ?1 WHERE id = ?2",
-                    params![thumbnail, person_id],
-                );
+    fn update_missing_thumbnails_with(
+        conn:&Connection,
+        mut generate:impl FnMut(&Connection,i64,Option<i64>)->Result<Option<Vec<u8>>,String>,
+        mut progress:impl FnMut(usize,usize), cancelled:&impl Fn()->bool,
+    )->Result<(),String>{
+        let persons={
+            let mut stmt=conn.prepare("SELECT p.id,p.cover_face_id FROM persons p WHERE p.is_ignored=0 AND (p.thumbnail IS NULL OR length(p.thumbnail)=0) AND EXISTS(SELECT 1 FROM faces f WHERE f.person_id=p.id AND f.is_not_face=0) ORDER BY p.id").map_err(|e|e.to_string())?;
+            let rows=stmt.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<i64>>(1)?))).map_err(|e|e.to_string())?;
+            rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?
+        };
+        progress(0,persons.len());
+        for (index,(id,cover)) in persons.iter().enumerate(){
+            if cancelled(){break;}
+            if let Ok(Some(bytes))=generate(conn,*id,*cover){
+                conn.execute("UPDATE persons SET thumbnail=?1 WHERE id=?2 AND (thumbnail IS NULL OR length(thumbnail)=0)",params![bytes,id]).map_err(|e|e.to_string())?;
             }
+            progress(index+1,persons.len());
         }
-
         Ok(())
     }
 
@@ -11351,6 +11187,25 @@ mod tag_tree_query_tests {
 #[cfg(test)]
 mod album_filter_tests {
     use super::*;
+
+    #[test]
+    fn person_thumbnail_updates_skip_cached_ignored_and_empty_groups_and_report_each_attempt() {
+        let conn=Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE persons(id INTEGER PRIMARY KEY,cover_face_id INTEGER,thumbnail BLOB,is_ignored INTEGER DEFAULT 0);
+            CREATE TABLE faces(id INTEGER PRIMARY KEY,person_id INTEGER,is_not_face INTEGER DEFAULT 0);
+            INSERT INTO persons(id,thumbnail,is_ignored) VALUES(1,X'01',0),(2,NULL,0),(3,NULL,1),(4,NULL,0),(5,NULL,0);
+            INSERT INTO faces VALUES(1,1,0),(2,2,0),(3,3,0),(4,4,1),(5,5,0);").unwrap();
+        let mut generated=vec![];let mut progress=vec![];
+        Person::update_missing_thumbnails_with(&conn,|_,id,_|{generated.push(id);Ok((id==2).then_some(vec![2]))},|a,b|progress.push((a,b)),&||false).unwrap();
+        assert_eq!(generated,vec![2,5]);assert_eq!(progress,vec![(0,2),(1,2),(2,2)]);
+        generated.clear();Person::update_missing_thumbnails_with(&conn,|_,id,_|{generated.push(id);Ok(Some(vec![5]))},|_,_|{},&||false).unwrap();
+        assert_eq!(generated,vec![5]);
+        Person::update_missing_thumbnails_with(&conn,|_,_,_|panic!("No existing portrait should be regenerated"),|a,b|assert_eq!((a,b),(0,0)),&||false).unwrap();
+        conn.execute("UPDATE persons SET thumbnail=NULL WHERE id IN (2,5)",[]).unwrap();
+        let cancelled=std::cell::Cell::new(false);let mut attempts=0;
+        Person::update_missing_thumbnails_with(&conn,|_,_,_|{attempts+=1;Ok(None)},|n,_|{if n==1{cancelled.set(true)}},&||cancelled.get()).unwrap();
+        assert_eq!(attempts,1);
+    }
 
     #[test]
     fn review_people_matches_complete_sidebar_order_and_scope_without_thumbnails() {

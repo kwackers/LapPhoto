@@ -22,6 +22,7 @@ mod t_cluster;
 mod t_person_groups;
 mod t_people_state;
 mod t_face_review;
+mod t_face_preview;
 mod t_person_merge_history;
 mod t_cmds;
 mod t_common;

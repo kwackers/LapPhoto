@@ -378,7 +378,7 @@ const clusterProgressText = computed(() => {
     case 'assign':
       return t('face_index.cluster_assign', { current, total });
     case 'thumbnail':
-      return t('face_index.cluster_thumbnail');
+      return t('face_index.cluster_thumbnail', { current, total });
     default:
       return '';
   }

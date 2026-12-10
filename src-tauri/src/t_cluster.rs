@@ -261,17 +261,9 @@ where
     }
     drop(slim_faces);
 
-    progress_fn(ClusterProgress {
-        phase: "thumbnail".into(),
-        current: 0,
-        total: total_clusters,
-    });
-    Person::update_all_thumbnails()?;
-    progress_fn(ClusterProgress {
-        phase: "thumbnail".into(),
-        current: total_clusters,
-        total: total_clusters,
-    });
+    Person::update_missing_thumbnails(|current,total|progress_fn(ClusterProgress {
+        phase: "thumbnail".into(),current,total,
+    }), &is_cancelled_fn)?;
     Ok(total_assigned)
 }
 

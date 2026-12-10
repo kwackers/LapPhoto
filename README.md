@@ -24,6 +24,10 @@ Use **Previous person** / **Next person** to follow the current People filter, s
 
 The folder-tree performance and scrolling changes adapt [upstream PR #618](https://github.com/julyx10/lap/pull/618), retaining this fork's nested selections and library guards.
 
+Incremental face indexing keeps automatic group IDs and portraits when their membership is unchanged. The portrait stage generates only missing active-person thumbnails, skips ignored groups, reports its current/total count, and can be cancelled. Matching still compares the face catalogue so new appearances can join existing people; it reuses stored recognition embeddings.
+
+Face-review crops prefer readable, decodable local originals and cache the cropped result. Offline or cloud-only originals use cached photo previews without downloading the source. Crops share the photo highlight's orientation handling. These are display changes; recognition models and saved face decisions are unchanged.
+
 ### Add a large collection in stages
 
 Choose the collection's top folder, such as `Photos`, as one album root. Before saving, open **Folders & filters**, choose **Clear selection**, expand the folder tree, and tick the holidays or other subfolders to include. Use **Save & Update** when adding more folders later.

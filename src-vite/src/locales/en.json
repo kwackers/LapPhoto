@@ -424,7 +424,7 @@
     "cluster_iterate": "Clustering iteration {current}/{total}",
     "cluster_converged": "Converged at iteration {current}",
     "cluster_assign": "Creating person {current}/{total}",
-    "cluster_thumbnail": "Generating thumbnails...",
+    "cluster_thumbnail": "Generating face thumbnails… {current}/{total}",
     "cancel": "Cancel",
     "incomplete": "Face indexing incomplete ({count} photos unprocessed)",
     "resume": "Resume indexing"
