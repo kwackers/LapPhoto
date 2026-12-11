@@ -6,15 +6,16 @@ This is the ongoing checklist for the next round of work. Add new items here, re
 
 ## Current tested baseline
 
-Executable baseline: [`4b6e3594`](https://github.com/kwackers/LapPhoto/commit/4b6e3594a58f9ffd5d04c10f78a8878016fb14b4), on [`codex/recovery-release`](https://github.com/kwackers/LapPhoto/tree/codex/recovery-release).
+Executable baseline: [`87ac2de2`](https://github.com/kwackers/LapPhoto/commit/87ac2de243e5540747834e98298b6ff5db431cfc), on [`codex/recovery-release`](https://github.com/kwackers/LapPhoto/tree/codex/recovery-release).
 
 - [x] Combined Assigned faces / Suggested matches review, page-wide choices, pending-aware OK/Cancel, person navigation and Ignore from review.
 - [x] Whole-group **Assign to person…**, with confirmation and Undo through person merge history.
 - [x] Reuse unchanged automatic group IDs and portraits; generate only missing active portraits, skip ignored groups, and report cancellable thumbnail progress.
 - [x] Prefer local originals for review crops and cache the cropped results, with cached-photo fallback for unavailable originals.
+- [x] Accelerate original-photo detail resizing with the existing Lanczos3 CPU implementation; retain models, alignment, matching thresholds and unsupported-format fallback.
 - [x] Push source and verify the private recovery archive locally, including restoring source from the baseline plus the update without contacting upstream.
 
-Executable validation: 452 native tests passed, 10 ignored. The current frontend source baseline is now 573 passed, 0 failed and 0 skipped; see the P1 completion record below. Catalogue-copy and Windows checks passed, including group assignment/Undo, unchanged portrait reuse, and original-photo crop caching. Original face decisions were preserved. Dropbox cloud synchronisation and running the package on another Windows machine remain unverified.
+Executable validation: 456 native tests passed, 10 existing fixture-dependent tests ignored; 573 frontend tests passed, 0 failed and 0 skipped. Release performance and catalogue-copy checks passed; the installed package opened the Photos library successfully. All three original catalogues matched the safety snapshots before launch. Existing review, assignment/Undo, cancellation, portrait-cache and library-scope checks remain included. Dropbox cloud synchronisation and running the package on another Windows machine remain unverified.
 
 ## P1 — Establish a dependable frontend test baseline (complete)
 
@@ -23,16 +24,24 @@ Executable validation: 452 native tests passed, 10 ignored. The current frontend
 - [x] **P1.3** Investigate remaining assertion failures, including expectations affected by deliberate fork changes such as disabling the updater. Fix application defects where found; keep meaningful regression coverage.
 - [x] **P1.4** Document repeatable test commands and any intentionally skipped tests with their reasons.
 
-Completed 11 December 2026 in [`958c00c3`](https://github.com/kwackers/LapPhoto/commit/958c00c3a188b254c968cda2605a0fe735411588). All 40 former failures are classified in the [test guide and audit](src-vite/tests/README.md). The full command includes browser and TypeScript tests: **573 passed, 0 failed, 0 skipped** on Windows. The production frontend build and the native media-server regression, including an offline-file refusal check, passed. Fresh [Windows and Ubuntu CI runs](https://github.com/kwackers/LapPhoto/actions/runs/48742142858) also passed: 573 tests, no failures or skips, and successful production builds on each platform. The stable Playwright pin for clean installs is recorded in [`7b5118ca`](https://github.com/kwackers/LapPhoto/commit/7b5118caf340767716b36f33d5ae2597f6b19b8f). No production application code changed and the installed executable remains at the baseline above.
+Completed 11 December 2026 in [`958c00c3`](https://github.com/kwackers/LapPhoto/commit/958c00c3a188b254c968cda2605a0fe735411588). All 40 former failures are classified in the [test guide and audit](src-vite/tests/README.md). The full command includes browser and TypeScript tests: **573 passed, 0 failed, 0 skipped** on Windows. The production frontend build and the native media-server regression, including an offline-file refusal check, passed. Fresh [Windows and Ubuntu CI runs](https://github.com/kwackers/LapPhoto/actions/runs/48742142858) also passed: 573 tests, no failures or skips, and successful production builds on each platform. The stable Playwright pin for clean installs is recorded in [`7b5118ca`](https://github.com/kwackers/LapPhoto/commit/7b5118caf340767716b36f33d5ae2597f6b19b8f). P1 changed no production application code; the installed executable was subsequently updated by P2.
 
 Done when: the supported test suite passes, intentional exclusions are explicit, and new failures can be distinguished reliably from setup problems.
 
-## P2 — Measure and improve large-library performance
+## P2 — Measure and improve large-library performance (complete)
 
-- [ ] **P2.1** Record timings for detection/embedding, face matching/grouping, thumbnail work and database updates on representative incremental folder additions.
-- [ ] **P2.2** Measure how face matching scales as the catalogue grows. The current clustering graph still walks face pairs; cached embeddings avoid repeated recognition inference but do not remove that matching cost.
-- [ ] **P2.3** Use those measurements to select the next optimisation: candidate lookup, image I/O, database work or optional GPU inference. Benchmark on the actual machine before choosing a GPU backend or changing model execution.
-- [ ] **P2.4** Validate any optimisation against known matching examples and preservation of confirmed identities, ignored people, rejected regions, corrections, cancellation and library boundaries.
+- [x] **P2.1** Record timings for detection/embedding, face matching/grouping, thumbnail work and database updates on representative incremental folder additions.
+- [x] **P2.2** Measure how face matching scales as the catalogue grows. The current clustering graph still walks face pairs; cached embeddings avoid repeated recognition inference but do not remove that matching cost.
+- [x] **P2.3** Use those measurements to select the next optimisation: candidate lookup, image I/O, database work or optional GPU inference. Benchmark on the actual machine before choosing a GPU backend or changing model execution.
+- [x] **P2.4** Validate any optimisation against known matching examples and preservation of confirmed identities, ignored people, rejected regions, corrections, cancellation and library boundaries.
+
+Completed 11 December 2026: safe diagnostics in [`63319e21`](https://github.com/kwackers/LapPhoto/commit/63319e2113876512f1b779177bfade458848c0df), validated resize optimisation and release in [`87ac2de2`](https://github.com/kwackers/LapPhoto/commit/87ac2de243e5540747834e98298b6ff5db431cfc). On 18 representative photos, three release repetitions per path, nine large face-bearing photos averaged **2,797 → 774 ms (3.61×)** and the complete sample **1,538 → 523 ms (2.94×)**. These are sample measurements, not a whole-library guarantee. Original resizing was the main bottleneck; models, five-point alignment and matching thresholds are retained. Slow-photo progress now updates between ten-file batches.
+
+Exact graph construction took **2.22 seconds for 8,512 eligible faces**, with the existing quadratic scaling; unchanged-group database commit took 182 ms. Cached original-photo review crops took about 1–5 ms after their first generation. The eight original same-person examples lost no positive connections across all four UI thresholds; one borderline connection gained a correct match. Additional named-person targets, face counts/boxes and protected catalogue decisions passed. Existing vectors need no reset or regeneration. See [measurements, limitations and diagnostic instructions](docs/face-indexing-performance.md).
+
+Validation: **456 native passed, 10 existing fixture-dependent tests ignored; 573 frontend passed, no failures/skips**. The offline release build, packaged-model smoke check, original-catalogue checks and installed Windows startup passed. Fresh [Windows and Ubuntu CI](https://github.com/kwackers/LapPhoto/actions/runs/48777143716) passed the full frontend suite and production builds.
+
+The private recovery update is saved locally under `2026-12-11/face-indexing-87ac2de2`. Baseline-plus-update restoration verified 79,891 files and all three libraries, restored the source/submodules without contacting upstream, and passed a fresh offline frontend dependency install, 572 unit tests and production frontend build. Runnable/recovery ZIP CRCs and local Dropbox SHA-256 copies passed. Cloud synchronisation remains P5 work.
 
 Done when: the next bottleneck is measured, a targeted improvement is demonstrated, and recognition quality and saved decisions are retained.
 
