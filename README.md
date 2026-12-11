@@ -6,6 +6,8 @@ This fork uses its own application identity (`io.github.kwackers.lapphoto`). Aut
 
 Downloaded AI weights, executable recovery packages and personal library backups are **not included in this public source repository**. InsightFace pretrained weights have separate non-commercial research restrictions; the GPL licence on this source does not grant additional rights to those models. See [third-party notices](THIRD_PARTY_NOTICES.txt) and [recovery and build notes](scripts/README.md).
 
+Development priorities and completion status are tracked in the [LapPhoto work plan](ROADMAP.md).
+
 ### Keep People focused on useful identities
 
 Use the People dropdown to switch between **All people**, **Named people**, **Unknown people** and **Ignored people**. Naming is tracked separately from confirming a match.
