@@ -67,7 +67,10 @@ async fn main() {
     }));
 
     if let Some(result) = t_face_performance::command_line() {
-        if let Err(error) = result { eprintln!("Face performance check failed: {error}"); std::process::exit(1); }
+        if let Err(error) = result {
+            eprintln!("Face performance check failed: {error}");
+            std::process::exit(1);
+        }
         return;
     }
     let startup = t_startup::StartupState::default();

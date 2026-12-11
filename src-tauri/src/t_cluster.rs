@@ -139,7 +139,16 @@ where
         embedding_bytes.take();
     }
 
-    let Some(graph) = build_graph(&slim_faces, &parsed_embeddings, &anchors, threshold, &mut progress_fn, &is_cancelled_fn) else { return Ok(0); };
+    let Some(graph) = build_graph(
+        &slim_faces,
+        &parsed_embeddings,
+        &anchors,
+        threshold,
+        &mut progress_fn,
+        &is_cancelled_fn,
+    ) else {
+        return Ok(0);
+    };
 
     // Free graph-building allocations before Chinese Whispers
     drop(parsed_embeddings);
@@ -194,14 +203,21 @@ where
     }
     drop(slim_faces);
 
-    Person::update_missing_thumbnails(|current,total|progress_fn(ClusterProgress {
-        phase: "thumbnail".into(),current,total,
-    }), &is_cancelled_fn)?;
+    Person::update_missing_thumbnails(
+        |current, total| {
+            progress_fn(ClusterProgress {
+                phase: "thumbnail".into(),
+                current,
+                total,
+            })
+        },
+        &is_cancelled_fn,
+    )?;
     Ok(total_assigned)
 }
 
 pub(crate) fn build_graph(
-    slim_faces: &[(i64,i64,Option<Vec<u8>>)],
+    slim_faces: &[(i64, i64, Option<Vec<u8>>)],
     parsed_embeddings: &[Option<Vec<f32>>],
     anchors: &[Option<usize>],
     threshold: f32,
@@ -372,23 +388,42 @@ pub(crate) fn propagate_labels_with_rejections(
 mod tests {
     #[test]
     fn graph_respects_cooccurrence_and_different_manual_anchors() {
-        let faces=vec![(1,10,None),(2,10,None),(3,20,None),(4,30,None)];
-        let embeddings=vec![Some(vec![1.0,0.0]);4];
-        let graph=super::build_graph(&faces,&embeddings,&[Some(4),None,Some(5),None],0.55,&mut |_|{},&||false).unwrap();
-        assert!(!graph[0].iter().any(|e|e.to==1 || e.to==2));
-        assert!(graph[0].iter().any(|e|e.to==3 && e.weight==1.0));
-        assert!(graph[1].iter().any(|e|e.to==2));
+        let faces = vec![(1, 10, None), (2, 10, None), (3, 20, None), (4, 30, None)];
+        let embeddings = vec![Some(vec![1.0, 0.0]); 4];
+        let graph = super::build_graph(
+            &faces,
+            &embeddings,
+            &[Some(4), None, Some(5), None],
+            0.55,
+            &mut |_| {},
+            &|| false,
+        )
+        .unwrap();
+        assert!(!graph[0].iter().any(|e| e.to == 1 || e.to == 2));
+        assert!(graph[0].iter().any(|e| e.to == 3 && e.weight == 1.0));
+        assert!(graph[1].iter().any(|e| e.to == 2));
     }
     #[test]
     fn graph_cancellation_and_missing_embeddings_leave_no_partial_result() {
-        let faces=vec![(1,10,None),(2,20,None),(3,30,None)];
-        let embeddings=vec![Some(vec![1.0,0.0]),None,Some(vec![1.0,0.0])];
-        assert!(super::build_graph(&faces,&embeddings,&[None;3],0.55,&mut |_|{},&||true).is_none());
-        let mut progress=vec![];
-        let graph=super::build_graph(&faces,&embeddings,&[None;3],0.55,&mut |p|progress.push(p.current),&||false).unwrap();
+        let faces = vec![(1, 10, None), (2, 20, None), (3, 30, None)];
+        let embeddings = vec![Some(vec![1.0, 0.0]), None, Some(vec![1.0, 0.0])];
+        assert!(
+            super::build_graph(&faces, &embeddings, &[None; 3], 0.55, &mut |_| {}, &|| true)
+                .is_none()
+        );
+        let mut progress = vec![];
+        let graph = super::build_graph(
+            &faces,
+            &embeddings,
+            &[None; 3],
+            0.55,
+            &mut |p| progress.push(p.current),
+            &|| false,
+        )
+        .unwrap();
         assert!(graph[1].is_empty());
-        assert_eq!(graph[0][0].to,2);
-        assert_eq!(progress.last(),Some(&100));
+        assert_eq!(graph[0][0].to, 2);
+        assert_eq!(progress.last(), Some(&100));
     }
 
     use super::*;

@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - 'src-vite/**'
+      - 'src-tauri/**'
       - '.github/workflows/frontend-tests.yml'
   pull_request:
     paths:
       - 'src-vite/**'
+      - 'src-tauri/**'
       - '.github/workflows/frontend-tests.yml'
   workflow_dispatch:
 

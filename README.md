@@ -4,6 +4,8 @@ LapPhoto is Steve Ward's GPL-3.0-or-later fork of [julyx10/Lap](https://github.c
 
 This fork uses its own application identity (`io.github.kwackers.lapphoto`). Automatic updates are disabled; upstream source changes are reviewed and merged through Git. Windows is the platform tested locally. The upstream documentation and platform support claims below describe the original project unless otherwise stated.
 
+Large face-bearing JPEGs now use accelerated CPU resizing before recognition. The release-mode trial averaged 3.6× faster processing on nine large photos, with the existing face models and saved review decisions retained. See the [measurements and validation](docs/face-indexing-performance.md) for sample limits and the local benchmark command.
+
 Downloaded AI weights, executable recovery packages and personal library backups are **not included in this public source repository**. InsightFace pretrained weights have separate non-commercial research restrictions; the GPL licence on this source does not grant additional rights to those models. See [third-party notices](THIRD_PARTY_NOTICES.txt) and [recovery and build notes](scripts/README.md).
 
 Development priorities and completion status are tracked in the [LapPhoto work plan](ROADMAP.md).

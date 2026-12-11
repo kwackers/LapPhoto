@@ -43,7 +43,7 @@ $pnpm = Join-Path $nodeRoot 'node_modules\pnpm\bin\pnpm.mjs'
 $pnpmCache = Join-Path $inputsRoot 'pnpm-cache'
 Push-Location (Join-Path $Destination 'src-vite')
 try {
-    & $node $pnpm --config.manage-package-manager-versions=false "--config.cache-dir=$pnpmCache" --store-dir (Join-Path $inputsRoot 'pnpm-store') install --offline --frozen-lockfile --ignore-scripts
+    & $node $pnpm --config.manage-package-manager-versions=false "--config.cache-dir=$pnpmCache" --store-dir (Join-Path $inputsRoot 'pnpm-store') install --offline --frozen-lockfile --ignore-scripts --config.confirmModulesPurge=false
     if ($LASTEXITCODE -ne 0) { throw 'Offline frontend dependency installation failed.' }
     & $node $pnpm build
     if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed.' }
