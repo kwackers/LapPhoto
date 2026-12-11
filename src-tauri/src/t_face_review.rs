@@ -212,7 +212,8 @@ pub fn page(conn: &Connection, request: &ReviewRequest) -> Result<ReviewPage, St
 pub fn targets(conn: &Connection, search: &str) -> Result<Vec<Person>, String> {
     let key = search.trim().to_lowercase();
     let id = key.strip_prefix('#').and_then(|id| id.parse::<i64>().ok());
-    let mut stmt=conn.prepare("SELECT p.id,p.name,COUNT(DISTINCT f.file_id),p.thumbnail,p.is_named,p.is_ignored
+    let mut stmt=conn.prepare("SELECT p.id,p.name,COUNT(DISTINCT f.file_id),p.thumbnail,p.is_named,p.is_ignored,
+        SUM(CASE WHEN f.confirmed=0 THEN 1 ELSE 0 END)
         FROM persons p LEFT JOIN faces f ON f.person_id=p.id AND f.is_not_face=0 WHERE p.is_ignored=0 GROUP BY p.id
         HAVING p.is_manual=1 OR COUNT(f.id)>0 ORDER BY p.is_manual DESC,COUNT(DISTINCT f.file_id) DESC,p.id")
         .map_err(|e|e.to_string())?;
@@ -227,6 +228,7 @@ pub fn targets(conn: &Connection, search: &str) -> Result<Vec<Person>, String> {
                 thumbnail: thumb.map(|b| base64::engine::general_purpose::STANDARD.encode(b)),
                 is_named: r.get(4)?,
                 is_ignored: r.get(5)?,
+                unconfirmed_count: r.get(6)?,
             })
         })
         .map_err(|e| e.to_string())?

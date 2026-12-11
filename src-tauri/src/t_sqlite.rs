@@ -9455,6 +9455,8 @@ pub struct Person {
     pub is_named: bool,
     #[serde(default)]
     pub is_ignored: bool,
+    #[serde(default)]
+    pub unconfirmed_count: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -9493,7 +9495,8 @@ impl Person {
 
         // Single query with JOIN for count, directly fetch pre-stored thumbnail
         let query = "
-            SELECT p.id, p.name, COUNT(f.id) as count, p.thumbnail, p.is_named, p.is_ignored
+            SELECT p.id, p.name, COUNT(f.id) as count, p.thumbnail, p.is_named, p.is_ignored,
+                   SUM(CASE WHEN f.confirmed=0 THEN 1 ELSE 0 END)
             FROM persons p
             LEFT JOIN faces f ON f.person_id = p.id AND f.is_not_face=0
             WHERE p.is_ignored=0
@@ -9522,6 +9525,7 @@ impl Person {
                     thumbnail,
                     is_named: row.get(4)?,
                     is_ignored: row.get(5)?,
+                    unconfirmed_count: row.get(6)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -9607,8 +9611,9 @@ impl Person {
             AFile::search_exclusion_condition("b"),
             AFile::live_photo_companion_exclusion_condition(),
         );
+        let review_condition = if request.filter.as_deref() == Some("needs_review") { " AND f.confirmed=0" } else { "" };
         let visible_person_condition = format!(
-            "EXISTS (SELECT 1 FROM faces f JOIN afiles a ON a.id = f.file_id JOIN afolders b ON b.id = a.folder_id WHERE f.person_id = p.id AND f.is_not_face=0{})",
+            "EXISTS (SELECT 1 FROM faces f JOIN afiles a ON a.id = f.file_id JOIN afolders b ON b.id = a.folder_id WHERE f.person_id = p.id AND f.is_not_face=0{review_condition}{})",
             visible_file_conditions,
         );
         let total: i64 = conn
@@ -9660,20 +9665,22 @@ impl Person {
         };
         let thumbnail_column = if review_people { "NULL" } else { "p.thumbnail" };
         let query = format!(
-            "SELECT p.id, p.name, COUNT(DISTINCT a.id) as count, {thumbnail_column}, p.is_named, p.is_ignored
+            "SELECT p.id, p.name, COUNT(DISTINCT a.id) as count, {thumbnail_column}, p.is_named, p.is_ignored,
+                    SUM(CASE WHEN f.confirmed=0 THEN 1 ELSE 0 END) AS unconfirmed_count
              FROM persons p
              JOIN faces f ON f.person_id = p.id
              JOIN afiles a ON a.id = f.file_id
              JOIN afolders b ON b.id = a.folder_id
              WHERE ({people_filter}) AND f.is_not_face=0 AND (?1 = '' OR COALESCE(p.name, '') LIKE ?2 ESCAPE '\\' COLLATE NOCASE){}
              GROUP BY p.id
+             HAVING (?5=0 OR unconfirmed_count>0)
              ORDER BY {order_clause}
              LIMIT ?3 OFFSET ?4",
             visible_file_conditions,
         );
         let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
         let persons_iter = stmt
-            .query_map(params![search, search_pattern, if review_people { -1 } else { (limit + 1) as i64 }, if review_people { 0 } else { request.offset as i64 }], |row| {
+            .query_map(params![search, search_pattern, if review_people { -1 } else { (limit + 1) as i64 }, if review_people { 0 } else { request.offset as i64 }, request.filter.as_deref() == Some("needs_review")], |row| {
                 let thumb_data: Option<Vec<u8>> = row.get(3)?;
                 Ok(Self {
                     id: row.get(0)?,
@@ -9684,6 +9691,7 @@ impl Person {
                         .map(|data| general_purpose::STANDARD.encode(data)),
                     is_named: row.get(4)?,
                     is_ignored: row.get(5)?,
+                    unconfirmed_count: row.get(6)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -11228,7 +11236,7 @@ mod album_filter_tests {
         conn.execute_batch("INSERT INTO persons(id,name) VALUES(151,'Excluded'),(152,'Rejected');
             INSERT INTO faces(file_id,person_id,is_not_face) VALUES(6,151,0),(2,152,1);").unwrap();
         for sort in 0..=3 {
-            for filter in ["all","named","unknown","ignored"] {
+            for filter in ["all","named","unknown","ignored","needs_review"] {
                 for search in ["", "Person 1", "Person%", "Person_"] {
                     let mut request=PersonPageRequest{sort,offset:0,limit:7,search:search.into(),filter:Some(filter.into()),refresh_summary:None};
                     let mut expected=Vec::new();
@@ -11276,6 +11284,47 @@ mod album_filter_tests {
         request.search="Person%".into();
         let page=Person::get_page_with_conn(&conn,&request).unwrap();
         assert_eq!(page.total,0);assert_eq!(page.visible_total,Some(1));
+    }
+
+    #[test]
+    fn people_needing_review_counts_faces_before_pagination_and_tracks_completed_decisions() {
+        let conn=fixture();
+        conn.execute_batch("ALTER TABLE afolders ADD COLUMN is_excluded_from_search INTEGER DEFAULT 0;").unwrap();
+        crate::t_migration::migrate_person_groups(&conn).unwrap();
+        crate::t_migration::migrate_face_review(&conn).unwrap();
+        crate::t_migration::migrate_people_state(&conn).unwrap();
+        conn.execute_batch("INSERT INTO persons(id,name,is_named,is_ignored) VALUES
+            (1,'Ally',1,0),(2,'Person 2',0,0),(3,'Reviewed',1,0),(4,'Ignored',0,1),
+            (5,'Excluded',0,0),(6,'Rejected',0,0),(7,'Hidden pending',1,0);
+            INSERT INTO faces(id,file_id,person_id,confirmed,is_not_face) VALUES
+            (1,2,1,0,0),(2,2,1,0,0),(3,3,1,1,0),(4,3,2,0,0),(5,7,3,1,0),
+            (6,8,4,0,0),(7,6,5,0,0),(8,2,6,0,1),(9,2,7,1,0),(10,6,7,0,0);").unwrap();
+        let mut request=PersonPageRequest{sort:3,offset:0,limit:1,search:String::new(),filter:Some("needs_review".into()),
+            refresh_summary:Some(PersonPageRefreshSummary{selected_person_id:Some(1)})};
+        let first=Person::get_page_with_conn(&conn,&request).unwrap();
+        assert_eq!(first.total,2);assert_eq!(first.visible_total,Some(2));assert!(first.has_more);
+        assert_eq!(first.selected_person_visible,Some(true));
+        assert_eq!((first.persons[0].id,first.persons[0].count,first.persons[0].unconfirmed_count),(1,Some(2),2));
+        request.offset=1;
+        let second=Person::get_page_with_conn(&conn,&request).unwrap();
+        assert_eq!(second.total,2);assert!(!second.has_more);
+        assert_eq!((second.persons[0].id,second.persons[0].unconfirmed_count),(2,1));
+        request.search="Ally".into();
+        let searched=Person::get_page_with_conn(&conn,&request).unwrap();
+        assert_eq!(searched.total,1);assert_eq!(searched.visible_total,Some(2));
+        assert!(searched.persons.is_empty()); // Search applies before the page offset.
+        request.search=String::new();request.offset=0;
+        assert_eq!(Person::get_review_people_with_conn(&conn,&request).unwrap().iter().map(|p|p.id).collect::<Vec<_>>(),vec![1,2]);
+        conn.execute("UPDATE faces SET confirmed=1 WHERE person_id=1",[]).unwrap();
+        let completed=Person::get_page_with_conn(&conn,&request).unwrap();
+        assert_eq!(completed.total,1);assert_eq!(completed.selected_person_visible,Some(false));
+        assert_eq!(completed.persons[0].id,2);
+        conn.execute("UPDATE faces SET is_not_face=1 WHERE person_id=2",[]).unwrap();
+        assert_eq!(Person::get_page_with_conn(&conn,&request).unwrap().total,0);
+        request.filter=Some("named".into());
+        let named=Person::get_review_people_with_conn(&conn,&request).unwrap();
+        assert!(named.iter().all(|p|p.unconfirmed_count==0));
+        assert!(named.iter().any(|p|p.id==1)); // Reviewed identities are still available in normal views.
     }
 
     #[test]

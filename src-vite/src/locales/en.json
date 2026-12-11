@@ -4,6 +4,11 @@
     "all": "All people",
     "named": "Named people",
     "unknown": "Unknown people",
+    "needs_review": "People needing review",
+    "to_review": "{count} to review",
+    "unconfirmed_faces": "{count} unconfirmed assigned faces",
+    "photo_count": "{count} photos",
+    "none_needing_review": "No people need assigned-face review in this view.",
     "ignored": "Ignored people",
     "ignore": "Ignore person",
     "restore": "Restore person",
@@ -343,6 +348,9 @@
     "wait_indexing": "Wait for face indexing to finish before assigning this group."
   },
   "face_review": {
+    "next_needing_review": "Next needing review",
+    "people_needing_review": "{count} people need review",
+    "suggestion_navigation_hint": "People needing review counts unconfirmed assigned faces. Suggested matches load for the person shown.",
     "assigned_tab": "Assigned faces",
     "suggested_tab": "Suggested matches",
     "review_mode": "Face review mode",

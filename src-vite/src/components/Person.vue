@@ -56,6 +56,7 @@
         <option value="all">{{ $t('people_control.all') }}</option>
         <option value="named">{{ $t('people_control.named') }}</option>
         <option value="unknown">{{ $t('people_control.unknown') }}</option>
+        <option value="needs_review">{{ $t('people_control.needs_review') }}</option>
         <option value="ignored">{{ $t('people_control.ignored') }}</option>
       </select>
       <div
@@ -85,6 +86,8 @@
           <IconClose class="w-4 h-4" />
         </button>
       </div>
+      <button v-if="personFilter === 'needs_review' && allPersons.length" class="t-button-default w-full mt-2"
+        :disabled="isIndexing || isLoadingPersons || peopleSaving" @click="startReview">{{ $t('face_review.review_faces') }}</button>
     </div>
 
     <!-- Person List -->
@@ -129,7 +132,11 @@
                 {{ getPersonDisplayName(person) }}
               </span>
               <div class="ml-auto flex flex-row items-center text-base-content/30">
-                <span v-if="person.count" class="sidebar-item-count shrink-0">
+                <span v-if="!person.is_ignored && person.unconfirmed_count" class="text-xs text-primary shrink-0 mr-2"
+                  :title="$t('people_control.unconfirmed_faces', { count: person.unconfirmed_count })">
+                  {{ $t('people_control.to_review', { count: person.unconfirmed_count.toLocaleString() }) }}
+                </span>
+                <span v-if="person.count" class="sidebar-item-count shrink-0" :title="$t('people_control.photo_count', { count: person.count })">
                   {{ person.count.toLocaleString() }}
                 </span>
                 <div :class="[
@@ -156,6 +163,10 @@
 
     <div v-else-if="personSearch" class="sidebar-empty text-sm">
       <span class="text-center">{{ $t('tooltip.not_found.person') }}</span>
+    </div>
+
+    <div v-else-if="!isIndexing && personFilter === 'needs_review'" class="sidebar-empty text-sm">
+      <span class="text-center">{{ $t('people_control.none_needing_review') }}</span>
     </div>
 
     <!-- No Persons Found Message -->
@@ -451,6 +462,12 @@ const getMoreMenuItems = () => [
   },
 ];
 
+function startReview() {
+  if (isIndexing.value || isLoadingPersons.value || peopleSaving.value) return;
+  const target = allPersons.value.find(row => row.id === selectedPerson.value?.id) || allPersons.value[0];
+  if (target) { selectPerson(target); faceReview.value = { person: { ...target } }; }
+}
+
 onMounted(async () => {
   const stopFaces = await listen<any>('faces-changed', event => {
     if (event.payload?.library_id === libConfig._libraryId) { void refreshReviewPeople(); void loadLastMerge(); }
@@ -629,17 +646,17 @@ async function refreshReviewPeople() {
   } else await loadPersons(true, true);
 }
 
-async function groupAssigned(person: any) {
-  if (!isPersonMounted || person._libraryId !== libConfig._libraryId) return;
-  assignPerson.value = null;
+async function revealPerson(person: any) {
+  if (!isPersonMounted || person._libraryId !== libConfig._libraryId) return false;
   const libraryId = libConfig._libraryId;
   const current = () => isPersonMounted && libraryId === libConfig._libraryId && selectedPerson.value?.id === person.id;
+  cancelRenamePerson();
   selectPerson(person);
   // Move out of Unknown/search views that would hide the chosen destination.
   personFilter.value = person.is_named ? 'named' : 'all';
   personSearch.value = '';
   await nextTick();
-  if (!current()) return;
+  if (!current()) return false;
   if (personSearchTimer) clearTimeout(personSearchTimer);
   personSearchTimer = null;
   await loadPersons(true, true);
@@ -648,13 +665,20 @@ async function groupAssigned(person: any) {
     await loadPersons(false);
     if (allPersons.value.length <= previousLength) break;
   }
-  if (!current()) return;
-  await loadLastMerge();
-  if (!current()) return;
-  emit('editDataChanged');
-  toast.success(t('person_assignment.assigned', { person: getPersonDisplayName(person) }));
+  if (!current()) return false;
   await nextTick();
   if (current()) document.getElementById('person-' + person.id)?.scrollIntoView({ block: 'nearest' });
+  return current();
+}
+
+async function groupAssigned(person: any) {
+  if (!isPersonMounted || person._libraryId !== libConfig._libraryId) return;
+  assignPerson.value = null;
+  if (!await revealPerson(person)) return;
+  await loadLastMerge();
+  if (!isPersonMounted || person._libraryId !== libConfig._libraryId || selectedPerson.value?.id !== person.id) return;
+  emit('editDataChanged');
+  toast.success(t('person_assignment.assigned', { person: getPersonDisplayName(person) }));
 }
 
 async function handleRenamePerson() {
@@ -829,9 +853,9 @@ async function confirmUndoMerge() {
     const restored = await undoPersonMerge(library, lastMerge.value.id);
     if (!isPersonMounted || library !== libConfig._libraryId) return;
     undoMerge.value = false;
-    selectPerson(restored);
-    await loadPersons(true, true);
+    if (!await revealPerson({ ...restored, _libraryId: library })) return;
     await loadLastMerge();
+    if (!isPersonMounted || library !== libConfig._libraryId) return;
     toast.success(t('face_review.merge_undone'));
   } catch (error) { if (library === libConfig._libraryId) { toast.error(String(error)); await loadLastMerge(); } }
   finally { undoSaving.value = false; }

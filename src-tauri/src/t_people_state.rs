@@ -7,6 +7,7 @@ pub fn person_filter(filter: &str) -> Result<&'static str, String> {
         "named" => Ok("p.is_ignored=0 AND p.is_named=1"),
         "unknown" => Ok("p.is_ignored=0 AND p.is_named=0"),
         "ignored" => Ok("p.is_ignored=1"),
+        "needs_review" => Ok("p.is_ignored=0 AND EXISTS(SELECT 1 FROM faces review_face WHERE review_face.person_id=p.id AND review_face.confirmed=0 AND review_face.is_not_face=0)"),
         _ => Err("Unknown People filter.".into()),
     }
 }

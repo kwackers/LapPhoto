@@ -55,7 +55,7 @@ async function fixture(t, { props = {}, rows = [face(1), face(2)], save, roster,
     setPersonIgnored: async (...args) => { calls.ignores.push(args); if (ignore) await ignore(...args); },
   };
   const exposed = name === 'FaceReviewDialog'
-    ? 'pending,pendingCount,faces,grid,total,hasMore,offset,loading,saving,error,editing,viewingPhoto,showConfirmed,tentative,toggle,isSelected,corrected,correctionLabel,stagePage,changePage,apply,close,load,activePerson,person,reviewMode,suggestions,people,canMove,canIgnore,previousPerson,nextPerson,changeMode,movePerson,requestIgnore,confirmIgnore,confirmIgnoring,refreshNavigation,navigationError,ignoredAdvance,clearChoice'
+    ? 'pending,pendingCount,faces,grid,total,hasMore,offset,loading,saving,error,editing,viewingPhoto,showConfirmed,tentative,toggle,isSelected,corrected,correctionLabel,stagePage,changePage,apply,close,load,activePerson,person,reviewMode,suggestions,people,peopleNeedingReview,nextNeedingReview,moveToNextReview,canMove,canIgnore,previousPerson,nextPerson,changeMode,movePerson,requestIgnore,confirmIgnore,confirmIgnoring,refreshNavigation,navigationError,ignoredAdvance,clearChoice'
     : 'targets,search,selectedId,createNew,loading,save,unassign,close';
   const component = scope.run(() => new Function(...Object.keys(dependencies),
     components[name] + `\nreturn {${exposed}};`)(...Object.values(dependencies)));
@@ -357,6 +357,55 @@ test('tabs retain mixed choices, source revisions, filter options and one combin
 });
 
 const person = id => ({ id, name: `Person ${id}`, is_ignored: false });
+
+test('Next needing review skips completed and ignored people in the supplied search/sort order beyond page 100', async t => {
+  const people = Array.from({ length: 140 }, (_, i) => ({ ...person(i + 1), unconfirmed_count: 0 }));
+  people[103].unconfirmed_count = 3; people[103].is_ignored = true;
+  people[114].unconfirmed_count = 2;
+  people[130].unconfirmed_count = 1;
+  const f = await fixture(t, { props: { person: people[99], peopleView: { sort: 1, filter: 'named', search: 'Trip' } }, roster: () => people });
+  assert.equal(f.peopleNeedingReview.value, 2);
+  assert.equal(f.nextNeedingReview.value.id, 115);
+  f.toggle(f.faces.value[0], 'confirm');
+  await f.moveToNextReview(); assert.equal(f.person.value.id, 100);
+  f.toggle(f.faces.value[0], 'confirm');
+  await f.moveToNextReview(); assert.equal(f.person.value.id, 115);
+  assert.deepEqual(f.calls.people[0], ['library-a', { sort: 1, filter: 'named', search: 'Trip' }]);
+  assert.equal(f.calls.pages.at(-1)[1].suggestions, false);
+  await f.movePerson(-1); assert.equal(f.person.value.id, 114); // Existing Previous still visits everyone.
+  await f.moveToNextReview(); assert.equal(f.person.value.id, 115);
+  await f.moveToNextReview(); assert.equal(f.person.value.id, 131);
+  assert.equal(f.nextNeedingReview.value, undefined);
+  await f.moveToNextReview(); assert.equal(f.person.value.id, 131); // No wrap.
+  assert.deepEqual(f.calls.writes, []);
+});
+
+test('a needs-review queue refreshes after Apply without jumping away, then Next reaches the following outstanding person', async t => {
+  let people = [{ ...person(1), unconfirmed_count: 1 }, { ...person(2), unconfirmed_count: 1 }];
+  const rows = [face(1)];
+  const f = await fixture(t, { props: { person: people[0], peopleView: { sort: 3, filter: 'needs_review', search: '' } }, rows,
+    roster: () => people, save: () => { rows[0].confirmed = true; people = people.slice(1); } });
+  f.stagePage('confirm'); await f.apply();
+  assert.equal(f.person.value.id, 1);
+  assert.equal(f.peopleNeedingReview.value, 1);
+  assert.equal(f.total.value, 0);
+  assert.equal(f.pendingCount.value, 0);
+  assert.equal(f.nextPerson.value.id, 2);
+  await f.movePerson(1); assert.equal(f.person.value.id, 2);
+  assert.equal(f.calls.pages.at(-1)[1].suggestions, false);
+});
+
+test('suggestion navigation does not precompute suggestions or claim they are completed by assigned-face review', async t => {
+  const people = [{ ...person(1), unconfirmed_count: 0 }, { ...person(2), unconfirmed_count: 1 }];
+  const f = await fixture(t, { props: { person: people[0] }, roster: () => people });
+  assert.equal(f.calls.pages.length, 1);
+  f.changeMode('suggestions'); await flush();
+  await f.moveToNextReview(); assert.equal(f.person.value.id, 1);
+  assert.equal(f.calls.pages.filter(([, request]) => request.suggestions).length, 1);
+  await f.movePerson(1); assert.equal(f.person.value.id, 2);
+  assert.equal(f.calls.pages.at(-1)[1].suggestions, true);
+  assert.equal(f.peopleNeedingReview.value, 1);
+});
 test('person navigation follows the complete supplied view beyond 100 and preserves tab filters', async t => {
   const people = Array.from({ length: 140 }, (_, i) => person(i + 1));
   const f = await fixture(t, { props: { person: people[99], peopleView: { sort: 1, filter: 'named', search: 'Trip' } }, roster: () => people });

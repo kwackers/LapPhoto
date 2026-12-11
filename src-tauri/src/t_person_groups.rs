@@ -17,7 +17,8 @@ fn name_key(name: &str) -> String {
 
 pub(crate) fn person(conn: &Connection, id: i64) -> Result<Person, String> {
     conn.query_row(
-        "SELECT p.id, p.name, COUNT(DISTINCT f.file_id), p.thumbnail, p.is_named, p.is_ignored
+        "SELECT p.id, p.name, COUNT(DISTINCT f.file_id), p.thumbnail, p.is_named, p.is_ignored,
+                SUM(CASE WHEN f.confirmed=0 THEN 1 ELSE 0 END)
          FROM persons p LEFT JOIN faces f ON f.person_id=p.id AND f.is_not_face=0 WHERE p.id=?1 GROUP BY p.id",
         [id],
         |row| {
@@ -29,6 +30,7 @@ pub(crate) fn person(conn: &Connection, id: i64) -> Result<Person, String> {
                 thumbnail: thumbnail.map(|bytes| general_purpose::STANDARD.encode(bytes)),
                 is_named: row.get(4)?,
                 is_ignored: row.get(5)?,
+                unconfirmed_count: row.get(6)?,
             })
         },
     )

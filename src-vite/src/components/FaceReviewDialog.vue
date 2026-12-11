@@ -4,9 +4,14 @@
       <button class="t-button-default" :disabled="!canMove || !previousPerson" @click="movePerson(-1)">{{ $t('face_review.previous_person') }}</button>
       <span v-if="personIndex >= 0" class="text-xs opacity-60">{{ $t('face_review.person_position', { position: personIndex + 1, total: people.length }) }}</span>
       <button class="t-button-default" :disabled="!canMove || !nextPerson" @click="movePerson(1)">{{ $t('face_review.next_person') }}</button>
+      <button v-if="!suggestions && peopleView.filter !== 'needs_review'" class="t-button-default"
+        :disabled="!canMove || !nextNeedingReview" @click="moveToNextReview">{{ $t('face_review.next_needing_review') }}</button>
+      <span v-if="peopleReady" class="text-xs opacity-60">{{ $t('face_review.people_needing_review', { count: peopleNeedingReview }) }}</span>
       <span v-if="person.is_ignored" class="text-xs">{{ $t('people_control.ignored') }}</span>
       <button v-if="navigationError" class="t-button-default" :disabled="busy" @click="refreshNavigation">{{ $t('face_review.retry_people') }}</button>
     </div>
+    <p v-if="person && !notFaces && suggestions" class="mb-2 text-xs opacity-70">{{ $t('face_review.suggestion_navigation_hint') }}</p>
+    <p v-if="person && !notFaces && peopleReady && peopleView.filter === 'needs_review' && !people.length" class="mb-2 text-sm text-success">{{ $t('people_control.none_needing_review') }}</p>
     <p v-if="person && !notFaces && pendingCount" class="mb-2 text-xs opacity-70">{{ $t('face_review.apply_before_person') }}</p>
     <div v-if="person && !notFaces" class="tabs tabs-box mb-3 shrink-0" role="tablist" :aria-label="$t('face_review.review_mode')">
       <button type="button" role="tab" class="tab" :class="{ 'tab-active': !suggestions }" :aria-selected="!suggestions"
@@ -134,6 +139,9 @@ const anchorIndex = ref(0);
 const personIndex = computed(() => people.value.findIndex(row => row.id === person.value?.id));
 const previousPerson = computed(() => people.value[(personIndex.value >= 0 ? personIndex.value : anchorIndex.value) - 1]);
 const nextPerson = computed(() => people.value[personIndex.value >= 0 ? personIndex.value + 1 : anchorIndex.value]);
+const peopleNeedingReview = computed(() => people.value.filter(row => !row.is_ignored && (row.unconfirmed_count || 0) > 0).length);
+const nextNeedingReview = computed(() => people.value.slice(personIndex.value >= 0 ? personIndex.value + 1 : anchorIndex.value)
+  .find(row => !row.is_ignored && (row.unconfirmed_count || 0) > 0));
 const busy = computed(() => saving.value || loading.value || peopleLoading.value || !!props.indexing);
 const controlsLocked = computed(() => busy.value || !!ignoredAdvance.value);
 const canMove = computed(() => !!person.value && peopleReady.value && !controlsLocked.value && !pendingCount.value && !editing.value && !viewingPhoto.value && !confirmIgnoring.value);
@@ -182,7 +190,7 @@ async function loadPeople() {
     if (index >= 0) {
       anchorIndex.value = index;
       if (!pendingCount.value) activePerson.value = { ...rows[index] };
-    } else if (oldIndex >= 0) anchorIndex.value = oldIndex;
+    } else anchorIndex.value = Math.min(oldIndex >= 0 ? oldIndex : anchorIndex.value, rows.length);
     return rows;
   } catch (e) {
     if (current() && seq === peopleRequest) {
@@ -203,6 +211,10 @@ async function movePerson(direction: number) {
   if (!canMove.value || !current()) return;
   const target = direction < 0 ? previousPerson.value : nextPerson.value;
   if (target) await showPerson(target);
+}
+async function moveToNextReview() {
+  if (!canMove.value || !current() || suggestions.value || !nextNeedingReview.value) return;
+  await showPerson(nextNeedingReview.value);
 }
 function changeMode(mode: 'assigned' | 'suggestions') {
   if (controlsLocked.value || editing.value || viewingPhoto.value || confirmIgnoring.value || !current() || (mode === 'suggestions' && person.value?.is_ignored)) return;

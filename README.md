@@ -12,7 +12,7 @@ Development priorities and completion status are tracked in the [LapPhoto work p
 
 ### Keep People focused on useful identities
 
-Use the People dropdown to switch between **All people**, **Named people**, **Unknown people** and **Ignored people**. Naming is tracked separately from confirming a match.
+Use the People dropdown to switch between **All people**, **Named people**, **Unknown people**, **People needing review** and **Ignored people**. Naming is tracked separately from confirming a match. **People needing review** includes active groups with unconfirmed assigned faces in the visible photo scope; each group's **to review** count counts faces, while the existing number counts photos. Fully reviewed groups, ignored people and rejected regions are excluded. Use the **Review Faces…** button under this filter to open the selected group (or the first group).
 
 Choose **Ignore person** from a group's menu to hide it from normal People views and match suggestions. Its identity and future matching appearances remain under **Ignored people**, where **Restore person** makes it visible again.
 
@@ -25,6 +25,8 @@ Choose **Review Faces…** from a person's menu. The **Assigned faces** tab star
 Face review starts with no actions selected. Choose one action per face, or click that choice again to clear it. **Correct** stages the chosen person or manual unassignment. **Confirm all on this page** and **Not a face—all on this page** replace choices on the visible page; adjust any exceptions before saving. Choices on other pages and tabs are retained. **Apply** saves the combined batch. The close button reads **Cancel** while choices are pending and **OK** otherwise, including after Apply. Cancel discards only unapplied choices.
 
 Use **Previous person** / **Next person** to follow the current People filter, search and sort order, including people beyond the sidebar's loaded page. The review tab and filters stay selected; face pagination resets. Apply pending choices before changing or ignoring a person. **Ignore person** uses the existing confirmation and affects the assigned group, including future recognition matches; unaccepted suggestions are unchanged. After Ignore, review advances to the next person, falls back to the previous person at the end, or closes when nobody else remains in the view.
+
+In **People needing review**, Previous/Next visits outstanding assigned-face reviews. After Apply, a fully reviewed person leaves that list; their open review stays in place until you choose the next person or close it. In other People views, **Next needing review** on the Assigned faces tab skips fully reviewed and ignored people while respecting the current search and sort. Navigation stops at the end. Suggested matches load only for the person being viewed; the people-needing-review count describes assigned faces and does not track suggestion completion. Undoing a merge clears restrictive search/filter settings, selects the restored group and scrolls it into view, including beyond the first sidebar page.
 
 The folder-tree performance and scrolling changes adapt [upstream PR #618](https://github.com/julyx10/lap/pull/618), retaining this fork's nested selections and library guards.
 

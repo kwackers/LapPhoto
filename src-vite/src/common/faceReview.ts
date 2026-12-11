@@ -24,6 +24,7 @@ export interface ReviewPerson {
   name: string | null;
   is_ignored?: boolean;
   count?: number | null;
+  unconfirmed_count?: number;
 }
 export interface ReviewPeopleView { sort: number; filter: string; search: string }
 
