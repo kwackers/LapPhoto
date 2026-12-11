@@ -28,7 +28,7 @@ pub(crate) fn thumbnail(conn: &Connection, face: i64) -> Result<Option<Vec<u8>>,
     )
 }
 
-fn thumbnail_with(
+pub(crate) fn thumbnail_with(
     conn: &Connection,
     face: i64,
     cache_root: impl Fn() -> Result<PathBuf, String>,

@@ -32,6 +32,7 @@ mod t_drag;
 mod t_embedded_jpeg;
 mod t_face;
 mod t_face_align;
+mod t_face_performance;
 mod t_heif;
 mod t_http;
 mod t_affinity;
@@ -65,6 +66,10 @@ async fn main() {
         eprintln!("Unhandled panic: {}", panic_info);
     }));
 
+    if let Some(result) = t_face_performance::command_line() {
+        if let Err(error) = result { eprintln!("Face performance check failed: {error}"); std::process::exit(1); }
+        return;
+    }
     let startup = t_startup::StartupState::default();
     let builder = tauri::Builder::default();
     let builder = t_protocol::register_protocols(builder);

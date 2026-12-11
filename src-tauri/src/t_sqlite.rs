@@ -9954,6 +9954,10 @@ impl Face {
     /// Avoids loading full Face structs (bbox JSON, person_id, created_at) to reduce memory
     pub fn get_all_for_clustering() -> Result<Vec<(i64, i64, Option<Vec<u8>>)>, String> {
         let conn = open_conn()?;
+        Self::get_all_for_clustering_with_conn(&conn)
+    }
+
+    pub(crate) fn get_all_for_clustering_with_conn(conn: &Connection) -> Result<Vec<(i64, i64, Option<Vec<u8>>)>, String> {
         let mut stmt = conn
             .prepare("SELECT id, file_id, embedding FROM faces WHERE is_not_face=0 AND (confirmed=0 OR person_id IS NOT NULL)")
             .map_err(|e| e.to_string())?;

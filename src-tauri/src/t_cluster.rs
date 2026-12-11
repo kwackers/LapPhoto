@@ -50,9 +50,9 @@ pub(crate) fn parse_embedding(bytes: &[u8]) -> Option<Vec<f32>> {
 
 /// Edge in the similarity graph
 #[derive(Clone)]
-struct Edge {
-    to: usize,   // Target node index
-    weight: f32, // Edge weight (similarity = 1 - distance)
+pub(crate) struct Edge {
+    pub(crate) to: usize,   // Target node index
+    pub(crate) weight: f32, // Edge weight (similarity = 1 - distance)
 }
 
 /// Insert edge into candidate list, maintaining at most max_edges entries sorted by weight descending.
@@ -89,8 +89,6 @@ where
     F: FnMut(ClusterProgress),
     C: Fn() -> bool,
 {
-    const K_NEIGHBORS: usize = t_common::K_NEIGHBORS;
-
     // Manual names and merges anchor their existing faces, even when old/new
     // appearances have no similarity edge. Do not change the DB until calculation succeeds.
     let manual_assignments = {
@@ -141,74 +139,9 @@ where
         embedding_bytes.take();
     }
 
-    // 4. Build K-NN Graph with early Top-K pruning
-    //    candidate_lists memory is bounded at N * K_NEIGHBORS entries
-    let mut candidate_lists: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
-    let total_pairs = n.saturating_mul(n.saturating_sub(1)) / 2;
-    let mut pairs_done: usize = 0;
-    let mut last_pct = 0;
-
-    for i in 0..n {
-        // Check for cancellation
-        if is_cancelled_fn() {
-            return Ok(0);
-        }
-
-        if let Some(emb_i) = &parsed_embeddings[i] {
-            for j in (i + 1)..n {
-                if let Some(emb_j) = &parsed_embeddings[j] {
-                    // Faces in the same file cannot be edges (prevents merging distinct people in same photo)
-                    if slim_faces[i].1 == slim_faces[j].1
-                        || matches!((anchors[i], anchors[j]), (Some(a), Some(b)) if a != b)
-                    {
-                        pairs_done += 1;
-                        continue;
-                    }
-
-                    let dist = cosine_distance(emb_i, emb_j);
-
-                    if dist < threshold {
-                        let weight = 1.0 - dist;
-                        // Square weight to punish weak links further
-                        let adjusted_weight = weight * weight;
-
-                        insert_top_k(&mut candidate_lists[i], (j, adjusted_weight), K_NEIGHBORS);
-                        insert_top_k(&mut candidate_lists[j], (i, adjusted_weight), K_NEIGHBORS);
-                    }
-                }
-                pairs_done += 1;
-            }
-        } else {
-            pairs_done += n.saturating_sub(i + 1);
-        }
-
-        // Report progress every 5%
-        let current_pct = if total_pairs > 0 {
-            pairs_done * 100 / total_pairs
-        } else {
-            100
-        };
-        if current_pct >= last_pct + 5 || pairs_done == total_pairs {
-            progress_fn(ClusterProgress {
-                phase: "graph".to_string(),
-                current: current_pct,
-                total: 100,
-            });
-            last_pct = current_pct;
-        }
-    }
-
-    // 5. Build final graph from pruned candidate lists (edges already Top-K)
-    let mut graph: Vec<Vec<Edge>> = vec![Vec::new(); n];
-
-    for (i, candidates) in candidate_lists.iter().enumerate() {
-        for &(to, weight) in candidates {
-            graph[i].push(Edge { to, weight });
-        }
-    }
+    let Some(graph) = build_graph(&slim_faces, &parsed_embeddings, &anchors, threshold, &mut progress_fn, &is_cancelled_fn) else { return Ok(0); };
 
     // Free graph-building allocations before Chinese Whispers
-    drop(candidate_lists);
     drop(parsed_embeddings);
 
     // 6. Run Chinese Whispers Algorithm
@@ -267,6 +200,85 @@ where
     Ok(total_assigned)
 }
 
+pub(crate) fn build_graph(
+    slim_faces: &[(i64,i64,Option<Vec<u8>>)],
+    parsed_embeddings: &[Option<Vec<f32>>],
+    anchors: &[Option<usize>],
+    threshold: f32,
+    progress_fn: &mut impl FnMut(ClusterProgress),
+    is_cancelled_fn: &impl Fn() -> bool,
+) -> Option<Vec<Vec<Edge>>> {
+    const K_NEIGHBORS: usize = t_common::K_NEIGHBORS;
+    let n = slim_faces.len();
+    // Build K-NN Graph with early Top-K pruning
+    //    candidate_lists memory is bounded at N * K_NEIGHBORS entries
+    let mut candidate_lists: Vec<Vec<(usize, f32)>> = vec![Vec::new(); n];
+    let total_pairs = n.saturating_mul(n.saturating_sub(1)) / 2;
+    let mut pairs_done: usize = 0;
+    let mut last_pct = 0;
+
+    for i in 0..n {
+        // Check for cancellation
+        if is_cancelled_fn() {
+            return None;
+        }
+
+        if let Some(emb_i) = &parsed_embeddings[i] {
+            for j in (i + 1)..n {
+                if let Some(emb_j) = &parsed_embeddings[j] {
+                    // Faces in the same file cannot be edges (prevents merging distinct people in same photo)
+                    if slim_faces[i].1 == slim_faces[j].1
+                        || matches!((anchors[i], anchors[j]), (Some(a), Some(b)) if a != b)
+                    {
+                        pairs_done += 1;
+                        continue;
+                    }
+
+                    let dist = cosine_distance(emb_i, emb_j);
+
+                    if dist < threshold {
+                        let weight = 1.0 - dist;
+                        // Square weight to punish weak links further
+                        let adjusted_weight = weight * weight;
+
+                        insert_top_k(&mut candidate_lists[i], (j, adjusted_weight), K_NEIGHBORS);
+                        insert_top_k(&mut candidate_lists[j], (i, adjusted_weight), K_NEIGHBORS);
+                    }
+                }
+                pairs_done += 1;
+            }
+        } else {
+            pairs_done += n.saturating_sub(i + 1);
+        }
+
+        // Report progress every 5%
+        let current_pct = if total_pairs > 0 {
+            pairs_done * 100 / total_pairs
+        } else {
+            100
+        };
+        if current_pct >= last_pct + 5 || pairs_done == total_pairs {
+            progress_fn(ClusterProgress {
+                phase: "graph".to_string(),
+                current: current_pct,
+                total: 100,
+            });
+            last_pct = current_pct;
+        }
+    }
+
+    // 5. Build final graph from pruned candidate lists (edges already Top-K)
+    let mut graph: Vec<Vec<Edge>> = vec![Vec::new(); n];
+
+    for (i, candidates) in candidate_lists.iter().enumerate() {
+        for &(to, weight) in candidates {
+            graph[i].push(Edge { to, weight });
+        }
+    }
+
+    Some(graph)
+}
+
 #[cfg(test)]
 fn propagate_labels(
     graph: &[Vec<Edge>],
@@ -283,7 +295,7 @@ fn propagate_labels(
     )
 }
 
-fn propagate_labels_with_rejections(
+pub(crate) fn propagate_labels_with_rejections(
     graph: &[Vec<Edge>],
     anchors: &[Option<usize>],
     blocked: &[std::collections::HashSet<usize>],
@@ -358,6 +370,27 @@ fn propagate_labels_with_rejections(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn graph_respects_cooccurrence_and_different_manual_anchors() {
+        let faces=vec![(1,10,None),(2,10,None),(3,20,None),(4,30,None)];
+        let embeddings=vec![Some(vec![1.0,0.0]);4];
+        let graph=super::build_graph(&faces,&embeddings,&[Some(4),None,Some(5),None],0.55,&mut |_|{},&||false).unwrap();
+        assert!(!graph[0].iter().any(|e|e.to==1 || e.to==2));
+        assert!(graph[0].iter().any(|e|e.to==3 && e.weight==1.0));
+        assert!(graph[1].iter().any(|e|e.to==2));
+    }
+    #[test]
+    fn graph_cancellation_and_missing_embeddings_leave_no_partial_result() {
+        let faces=vec![(1,10,None),(2,20,None),(3,30,None)];
+        let embeddings=vec![Some(vec![1.0,0.0]),None,Some(vec![1.0,0.0])];
+        assert!(super::build_graph(&faces,&embeddings,&[None;3],0.55,&mut |_|{},&||true).is_none());
+        let mut progress=vec![];
+        let graph=super::build_graph(&faces,&embeddings,&[None;3],0.55,&mut |p|progress.push(p.current),&||false).unwrap();
+        assert!(graph[1].is_empty());
+        assert_eq!(graph[0][0].to,2);
+        assert_eq!(progress.last(),Some(&100));
+    }
+
     use super::*;
 
     #[test]

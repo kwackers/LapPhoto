@@ -11,6 +11,7 @@ use ort::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::time::Instant;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
@@ -84,6 +85,8 @@ struct Anchor {
 }
 
 pub struct FaceEngine {
+    pub(crate) timings: Option<crate::t_face_performance::Timings>,
+    pub(crate) fast_detail_resize: bool,
     detection_model: Option<Session>, // SCRFD
     embedding_model: Option<Session>, // ArcFace ResNet50
 }
@@ -91,6 +94,8 @@ pub struct FaceEngine {
 impl FaceEngine {
     pub fn new() -> Self {
         Self {
+            timings: None,
+            fast_detail_resize: false,
             detection_model: None,
             embedding_model: None,
         }
@@ -101,7 +106,7 @@ impl FaceEngine {
         self.load_models_from_dir(&resource_dir)
     }
 
-    fn load_models_from_dir(&mut self, resource_dir: &Path) -> Result<(), String> {
+    pub(crate) fn load_models_from_dir(&mut self, resource_dir: &Path) -> Result<(), String> {
         if self.is_loaded() {
             return Ok(());
         }
@@ -148,6 +153,10 @@ impl FaceEngine {
         self.embedding_model = Some(embedding_model);
 
         Ok(())
+    }
+
+    pub(crate) fn record_time(&mut self, stage: &'static str, started: Instant) {
+        if let Some(timings) = &mut self.timings { timings.record(stage, started); }
     }
 
     pub fn is_loaded(&self) -> bool {
@@ -350,6 +359,7 @@ impl FaceEngine {
         img: &DynamicImage,
         bbox: &FaceBox,
     ) -> Result<Vec<f32>, String> {
+        let alignment_started=Instant::now();
         let landmarks = bbox
             .landmarks
             .as_deref()
@@ -365,7 +375,8 @@ impl FaceEngine {
         let array = t_face_align::rgb_input(&aligned, t_face_align::FACE_SIZE, 127.5);
 
         let input_value = Value::from_array(array).map_err(|e| e.to_string())?;
-
+        self.record_time("alignment_and_input",alignment_started);
+        let inference_started=Instant::now();
         let outputs = self
             .embedding_model
             .as_mut()
@@ -386,6 +397,8 @@ impl FaceEngine {
         }
         let normalized: Vec<f32> = emb_vec.iter().map(|x| x / norm).collect();
 
+        drop(outputs);
+        self.record_time("embedding_inference",inference_started);
         Ok(normalized)
     }
 
@@ -414,8 +427,10 @@ impl FaceEngine {
         image_bytes: &[u8],
         original_path: Option<&str>,
     ) -> Result<(Vec<FaceData>, (u32, u32)), String> {
+        let started=Instant::now();
         let img = image::load_from_memory(image_bytes)
             .map_err(|e| format!("Failed to load image from memory: {}", e))?;
+        self.record_time("preview_decode",started);
         self.process_dynamic_image(&img, original_path)
     }
 
@@ -424,7 +439,9 @@ impl FaceEngine {
         img: &DynamicImage,
         original_path: Option<&str>,
     ) -> Result<(Vec<FaceData>, (u32, u32)), String> {
+        let started=Instant::now();
         let faces = self.detect_faces(img)?;
+        self.record_time("preview_detection",started);
 
         let mut results = Vec::new();
         let mut original = None;
@@ -450,7 +467,9 @@ impl FaceEngine {
             // }
 
             // Filter 4: Skip blurry faces
+            let started=Instant::now();
             let blur_score = self.calculate_blur_score(img, &face);
+            self.record_time("quality_filter",started);
             if blur_score < t_common::MIN_BLUR_SCORE {
                 continue;
             }
@@ -458,7 +477,7 @@ impl FaceEngine {
             // Load detail once, only when a usable face was detected. Cached
             // previews can reduce a recognizable face to just 10-40 pixels.
             if !original_attempted {
-                original = original_path.and_then(load_local_face_original);
+                original = original_path.and_then(|path| load_local_face_original_profiled(path, self.timings.as_mut(), self.fast_detail_resize));
                 original_attempted = true;
             }
             let embedding = if let Some(original) = &original {
@@ -466,7 +485,9 @@ impl FaceEngine {
                     original.width() as f32 / img.width() as f32,
                     original.height() as f32 / img.height() as f32,
                 );
+                let started=Instant::now();
                 let refined = self.refine_face(original, &scaled).unwrap_or(scaled);
+                self.record_time("landmark_refinement",started);
                 self.get_face_embedding(original, &refined)?
             } else {
                 self.get_face_embedding(img, &face)?
@@ -605,18 +626,43 @@ impl FaceEngine {
 #[derive(Clone)]
 pub struct FaceState(pub std::sync::Arc<Mutex<FaceEngine>>);
 
+#[cfg(test)]
 fn load_local_face_original(path: &str) -> Option<DynamicImage> {
-    if !crate::t_utils::content_readable(path) {
-        return None;
-    }
-    let image = image::open(path).ok()?;
-    let image =
-        crate::t_image::apply_orientation(image, crate::t_image::get_image_orientation(path));
-    Some(if image.width().max(image.height()) > 4096 {
-        image.resize(4096, 4096, image::imageops::FilterType::Lanczos3)
-    } else {
-        image
-    })
+    load_local_face_original_profiled(path,None,false)
+}
+fn load_local_face_original_profiled(path: &str, mut timings: Option<&mut crate::t_face_performance::Timings>, fast_resize: bool) -> Option<DynamicImage> {
+    if !crate::t_utils::content_readable(path) { return None; }
+    let started=Instant::now();
+    let image=image::open(path).ok()?;
+    if let Some(t)=timings.as_deref_mut() {t.record("original_read_decode",started);}
+    let started=Instant::now();
+    let image=crate::t_image::apply_orientation(image,crate::t_image::get_image_orientation(path));
+    if let Some(t)=timings.as_deref_mut() {t.record("original_orientation",started);}
+    let started=Instant::now();
+    let image=if image.width().max(image.height())>4096 {
+        if fast_resize {
+            resize_face_detail(&image,4096).unwrap_or_else(||image.resize(4096,4096,image::imageops::FilterType::Lanczos3))
+        } else {image.resize(4096,4096,image::imageops::FilterType::Lanczos3)}
+    } else {image};
+    if let Some(t)=timings {t.record("original_resize",started);}
+    Some(image)
+}
+
+// Keep the original Lanczos3 method for unsupported colour formats. JPEG's
+// RGB8 path can use the SIMD resizer already shipped for photo thumbnails.
+fn resize_face_detail(image: &DynamicImage, limit: u32) -> Option<DynamicImage> {
+    use fast_image_resize as fir;
+    let rgb=image.as_rgb8()?;
+    let (width,height)=rgb.dimensions();
+    if width==0 || height==0 || limit==0 {return None;}
+    let ratio=f64::from(limit)/f64::from(width.max(height));
+    let new_width=(f64::from(width)*ratio).round().max(1.0) as u32;
+    let new_height=(f64::from(height)*ratio).round().max(1.0) as u32;
+    let source=fir::images::ImageRef::new(width,height,rgb.as_raw(),fir::PixelType::U8x3).ok()?;
+    let mut target=fir::images::Image::new(new_width,new_height,fir::PixelType::U8x3);
+    fir::Resizer::new().resize(&source,&mut target,&fir::ResizeOptions::new()
+        .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3))).ok()?;
+    image::RgbImage::from_raw(new_width,new_height,target.into_vec()).map(DynamicImage::ImageRgb8)
 }
 
 pub fn run_face_indexing(
