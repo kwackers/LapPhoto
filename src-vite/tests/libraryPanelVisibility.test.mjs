@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource as readFileSync } from './helpers/source.mjs';
 import { createApp, computed, markRaw, nextTick, reactive, ref } from 'vue';
 import { createPinia, defineStore } from 'pinia';
 import { createPersistedState } from 'pinia-plugin-persistedstate';

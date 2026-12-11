@@ -4,6 +4,10 @@
   "version": "0.4.1",
   "type": "module",
   "scripts": {
+    "test": "node tests/run.mjs",
+    "test:unit": "node tests/run.mjs unit",
+    "test:browser": "node tests/run.mjs browser",
+    "test:setup": "node tests/run.mjs install-browser",
     "dev": "vite --config vite.config.js",
     "dev:clean": "vite --config vite.config.js --force",
     "build": "vite build",
@@ -52,6 +56,7 @@
     "@vue/compiler-sfc": "^3.5.31",
     "autoprefixer": "^10.4.27",
     "daisyui": "5.8.2",
+    "playwright": "1.66.0",
     "postcss": "^8.5.8",
     "prettier": "^3.8.1",
     "tailwindcss": "^4.2.2",

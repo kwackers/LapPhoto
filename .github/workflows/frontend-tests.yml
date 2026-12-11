@@ -1,0 +1,48 @@
+name: Frontend tests
+
+on:
+  push:
+    paths:
+      - 'src-vite/**'
+      - '.github/workflows/frontend-tests.yml'
+  pull_request:
+    paths:
+      - 'src-vite/**'
+      - '.github/workflows/frontend-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: src-vite
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: src-vite/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Install Linux browser prerequisites
+        if: runner.os == 'Linux'
+        run: pnpm exec playwright install-deps chromium
+      - run: pnpm run test:setup
+      - run: pnpm test
+      - run: pnpm run build

@@ -4,8 +4,9 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { createI18n } from 'vue-i18n';
 import { defineStore, createPinia, setActivePinia } from 'pinia';
-import { ref, watch, nextTick } from 'vue';
+import { computed, ref, watch, nextTick } from 'vue';
 import ts from 'typescript';
+import { functionSource, readSource } from './helpers/source.mjs';
 
 const source = await readFile(new URL('../src/common/i18n.js', import.meta.url), 'utf8');
 const fieldSource = await readFile(new URL('../src/common/fileInfoFields.ts', import.meta.url), 'utf8');
@@ -126,21 +127,26 @@ test('first-content readiness waits for a paint and emits only once', async () =
   }
 });
 
-test('Home starts warmup and update checking once, including the corrupt-library view', async () => {
+test('Home starts warmup once and leaves updates disabled, including the corrupt-library view', async () => {
+  const updaterSource = readSource(new URL('../src/common/updater.ts', import.meta.url));
+  const useAppUpdater = new Function('computed', 'ref', ts.transpile(functionSource(updaterSource, 'useAppUpdater'))
+    + ';return useAppUpdater;')(computed, ref);
   const home = await readFile(new URL('../src/views/Home.vue', import.meta.url), 'utf8');
   const start = home.indexOf('let startupFinished = false;');
-  const code = ts.transpile(home.slice(start, home.indexOf('onMounted(async () => {', start)), {
+  const code = ts.transpile(home.slice(start, home.indexOf('// Migrate the removed Search destination', start)), {
     target: ts.ScriptTarget.ES2022,
   });
   for (const autoCheckUpdates of [false, true]) {
     const calls = [];
     const frames = [];
     const databaseCorrupted = ref(false);
+    const updater = useAppUpdater(ref({ settings: { about: { auto_update: { disabled: 'Manual updates only' } } } }));
+    const uiStore = { startupReady: false };
     const finish = new Function('watch', 'nextTick', 'databaseCorrupted', 'requestAnimationFrame', 'performance', 'invoke', 'config', 'checkForUpdates', 'uiStore',
       code + ';return finishStartup;')(
       watch, nextTick, databaseCorrupted, callback => frames.push(callback), { mark() {} },
       async (...args) => calls.push(args), { settings: { imageSearch: { model: 1 }, autoCheckUpdates } },
-      () => calls.push(['update']), { startupReady: false },
+      updater.checkForUpdates, uiStore,
     );
     databaseCorrupted.value = true;
     await nextTick();
@@ -149,7 +155,9 @@ test('Home starts warmup and update checking once, including the corrupt-library
     frames.shift()();
     frames.shift()();
     finish();
-    assert.deepEqual(calls, autoCheckUpdates ? [['finish_startup', { model: 1 }], ['update']] : [['finish_startup', { model: 1 }]]);
+    assert.deepEqual(calls, [['finish_startup', { model: 1 }]]);
+    assert.equal(uiStore.startupReady, true);
+    assert.equal(updater.isUpdateActionEnabled.value, false);
   }
 });
 

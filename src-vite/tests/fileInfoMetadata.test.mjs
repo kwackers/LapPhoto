@@ -1,11 +1,12 @@
 import ts from 'typescript';
+import { readSource } from './helpers/source.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { compile, computed, createSSRApp, ref, reactive } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 
-const source = await readFile(new URL('../src/components/FileInfo.vue', import.meta.url), 'utf8');
+const source = readSource(new URL('../src/components/FileInfo.vue', import.meta.url));
 
 test('searchable source metadata displays the indexed values, including empty values', () => {
   const start = source.indexOf('const sourceKeys =');
@@ -212,7 +213,7 @@ test('empty-file message is shown only when the parent confirms the new view is 
   const content = await readFile(new URL('../src/components/Content.vue', import.meta.url), 'utf8');
   assert.match(content, /:empty="hasConfirmedEmptyContent"/);
   const start = source.indexOf('<div v-else-if="empty"');
-  const end = source.indexOf('\n  </div>\n</template>', start);
+  const end = source.indexOf('\n  </div>', start);
   assert.ok(start >= 0 && end > start);
   const template = source.slice(start, end).replace('v-else-if="empty"', 'v-if="empty"');
   for (const empty of [false, true]) {

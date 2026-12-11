@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readSource as readFileSync } from './helpers/source.mjs';
 import { reactive, ref, watch, nextTick, effectScope } from 'vue';
 import ts from 'typescript';
 

@@ -316,6 +316,29 @@ mod tests {
         assert!(headers.contains("Content-Type: video/mp4"));
         assert_eq!(body, b"0123456789");
 
+        // Background hover/preload requests use this transport too. A stale
+        // catalogue flag must not let them read an online-only original.
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            use windows::core::PCWSTR;
+            use windows::Win32::Storage::FileSystem::{
+                GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_OFFLINE,
+                FILE_FLAGS_AND_ATTRIBUTES,
+            };
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            let wide = PCWSTR(wide.as_ptr());
+            let attributes = unsafe { GetFileAttributesW(wide) };
+            unsafe {
+                SetFileAttributesW(wide, FILE_FLAGS_AND_ATTRIBUTES(attributes) | FILE_ATTRIBUTE_OFFLINE)
+                    .unwrap();
+            }
+            let (headers, body) = request(&target, "GET", "", Some(path.clone())).await;
+            unsafe { SetFileAttributesW(wide, FILE_FLAGS_AND_ATTRIBUTES(attributes)).unwrap(); }
+            assert!(headers.starts_with("HTTP/1.1 403"));
+            assert_ne!(body, b"0123456789");
+        }
+
         let (headers, body) =
             request(&target, "GET", "Range: bytes=2-4\r\n", Some(path.clone())).await;
         assert!(headers.starts_with("HTTP/1.1 206"));

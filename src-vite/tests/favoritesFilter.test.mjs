@@ -1,89 +1,92 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { computed, reactive, ref } from 'vue';
+import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue';
 import ts from 'typescript';
+import { functionSource, readSource } from './helpers/source.mjs';
 
-const source = readFileSync(new URL('../src/components/Content.vue', import.meta.url), 'utf8');
+const source = readSource(new URL('../src/components/Content.vue', import.meta.url));
 const between = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 const functions = between('const FILE_TYPE_IMAGE =', 'const emptyFilesMessage =')
-  + between('const activeFileTypeMask =', 'const handleSortTypeSelect =');
-function fixture(smart = false) {
-  const config = reactive({ search: { fileType: 0, favoritesOnly: false } });
-  const album = { query: { rules: [{ field: 'rating', value: 5 }] } };
-  const deps = { config, computed, isFixedAiResultView: ref(false), isSmartAlbumView: ref(smart),
-    smartAlbumFileTypeMask: ref(0), tempViewMode: ref('none'), isScanStreamingMode: ref(false),
-    rememberFocusedFileForPresentationRefresh() {}, getActiveCustomSmartAlbum: () => album,
-    fileTypeOptions: ref([{value:0,label:'All'},{value:5,label:'Images'},{value:4,label:'RAW'},{value:2,label:'Video'}]) };
-  const api = new Function(...Object.keys(deps), ts.transpile(functions, {target: ts.ScriptTarget.ES2022})
-    + ';return {toggleFavoritesFilter, handleFileTypeSelect, activeFavoritesOnly, fileTypeSelectedIndex};')(...Object.values(deps));
-  return { ...deps, ...api, album };
+  + between('const activeFileTypeMask =', 'const handleSortTypeSelect =')
+  + functionSource(source, 'browserQuery');
+function fixture(t, legacyFavorite = false) {
+  const scope = effectScope();
+  t.after(() => scope.stop());
+  const deps = {
+    config: reactive({ main: { sidebarIndex: 0 }, search: { fileType: 0, favoritesOnly: legacyFavorite } }),
+    browserFilters: reactive({ favorite: -1, rating: -1, culling: -1, tags: -1, ratingOp: 'gte' }),
+    SIDEBAR: { SMART_ALBUM: 9 }, tempViewMode: ref('none'), isScanStreamingMode: ref(false),
+    computed, ref, watch, rememberFocusedFileForPresentationRefresh() {},
+  };
+  const api = scope.run(() => new Function(...Object.keys(deps), ts.transpile(functions, { target: ts.ScriptTarget.ES2022 })
+    + ';return {setBrowserFileType, browserQuery, isBrowserFilterDisabled};')(...Object.values(deps)));
+  return { ...deps, ...api };
 }
 
-test('Favorites only composes with media types, and All does not clear it', () => {
-  const f = fixture();
-  f.handleFileTypeSelect(1);
-  f.toggleFavoritesFilter();
+test('Favorite filtering composes with media types and selecting All keeps it', t => {
+  const f = fixture(t);
+  f.browserFilters.favorite = 1;
+  f.setBrowserFileType(5);
   assert.equal(f.config.search.fileType, 5);
-  assert.equal(f.activeFavoritesOnly.value, true);
-  assert.equal(f.fileTypeSelectedIndex.value, 1);
-  f.handleFileTypeSelect(0);
+  assert.equal(f.browserQuery({ searchFolder: '/photos' }).browserFilters.favorite, 1);
+  f.setBrowserFileType(0);
   assert.equal(f.config.search.fileType, 0);
-  assert.equal(f.activeFavoritesOnly.value, true);
-  f.toggleFavoritesFilter();
-  assert.equal(f.activeFavoritesOnly.value, false);
+  assert.equal(f.browserFilters.favorite, 1);
 });
 
-test('favorite filtering never edits saved smart album rules', () => {
-  const f = fixture(true);
-  const before = structuredClone(f.album);
-  f.toggleFavoritesFilter();
-  assert.deepEqual(f.album, before);
-  assert.equal(f.activeFavoritesOnly.value, true);
+test('legacy Favorite settings migrate once into the unified filter state', async t => {
+  const f = fixture(t, true);
+  assert.equal(f.browserFilters.favorite, 1);
+  assert.equal(f.config.search.favoritesOnly, false);
+  await nextTick();
+  f.browserFilters.favorite = 0;
+  await nextTick();
+  assert.equal(f.browserFilters.favorite, 0, 'the migrated toggle cannot re-enable Favorites');
+  f.config.search.favoritesOnly = true;
+  await nextTick();
+  assert.equal(f.browserFilters.favorite, 1, 'asynchronously restored old settings also migrate');
+  assert.equal(f.config.search.favoritesOnly, false);
 });
 
-test('fixed AI ordering allows Favorite filtering, while temporary fixed views remain disabled', () => {
-  const f = fixture();
-  f.isFixedAiResultView.value = true;
-  f.toggleFavoritesFilter();
-  assert.equal(f.activeFavoritesOnly.value, true);
-  for (const mode of ['similar', 'person', 'album']) {
-    f.tempViewMode.value = mode;
-    f.toggleFavoritesFilter();
-    assert.equal(f.config.search.favoritesOnly, true);
-    assert.equal(f.activeFavoritesOnly.value, false);
+test('smart albums and scanning bypass browser filters without editing their saved rules', t => {
+  const f = fixture(t);
+  f.browserFilters.favorite = 1;
+  const album = { rules: [{ field: 'rating', value: 5 }, { field: 'file_type', value: 4 }] };
+  const before = structuredClone(album);
+  for (const scanning of [false, true]) {
+    f.config.main.sidebarIndex = scanning ? 0 : f.SIDEBAR.SMART_ALBUM;
+    f.isScanStreamingMode.value = scanning;
+    assert.equal(f.isBrowserFilterDisabled.value, true);
+    const query = f.browserQuery(album);
+    assert.deepEqual(query.browserFilters, {});
+    assert.deepEqual(query.rules, before.rules);
+    assert.deepEqual(album, before);
+    assert.equal(f.browserFilters.favorite, 1);
   }
-  f.tempViewMode.value = 'none';
-  assert.equal(f.activeFavoritesOnly.value, true);
+  f.isScanStreamingMode.value = false;
+  assert.equal(f.isBrowserFilterDisabled.value, false);
+  assert.equal(f.browserQuery(album).browserFilters.favorite, 1);
 });
 
-test('ordinary and collection query snapshots include the independent Favorite condition', async () => {
-  const config = { search: { fileType: 5, favoritesOnly: true, sortType: 0, sortOrder: 0 }, settings: {} };
-  const deps = { config, activeFavoritesOnly: ref(true), currentQueryParams: ref({}),
-    currentQuerySource: ref('query'), currentCollectionId: ref(null), currentSmartQueryParams: ref(null),
-    currentSearchFileIds: ref([]), createRandomSeed: () => 1, categorySortForGroup: () => 0,
-    effectiveGroupBy: ref(0) };
-  const queryStart = between('async function getFileList(', "  if (sourceContext?.source === 'smart') {");
-  const collectionStart = between('async function getCollectionFileList(', '  isLoading.value = true;');
-  const api = new Function(...Object.keys(deps), ts.transpile(queryStart + '}\n' + collectionStart + '}\n',
-    { target: ts.ScriptTarget.ES2022 }) + ';return {getFileList, getCollectionFileList};')(...Object.values(deps));
-  await api.getFileList({ searchFolder: '/photos' }, 1);
-  assert.equal(deps.currentQueryParams.value.isFavorite, true);
-  assert.equal(deps.currentQueryParams.value.searchFileType, 5);
-  assert.equal(deps.currentQueryParams.value.searchFolder, '/photos');
-  await api.getCollectionFileList(42, 1);
-  assert.equal(deps.currentQuerySource.value, 'collection');
-  assert.equal(deps.currentQueryParams.value.isFavorite, true);
-  assert.equal(deps.currentQueryParams.value.searchFileType, 5);
+test('ordinary and collection requests retain independent Favorite filters in a snapshot', t => {
+  const f = fixture(t);
+  f.browserFilters.favorite = 1;
+  for (const params of [{ searchFolder: '/photos' }, { collectionId: 42 }]) {
+    const query = f.browserQuery(params);
+    assert.deepEqual(query, { ...params, browserFilters: { ...f.browserFilters } });
+    f.browserFilters.favorite = 0;
+    assert.equal(query.browserFilters.favorite, 1);
+    assert.equal('browserFilters' in params, false);
+    f.browserFilters.favorite = 1;
+  }
 });
 
-test('toolbar media filter does not rewrite smart album rules', () => {
-  const f = fixture(true);
-  f.album.query.rules.push({ field: 'file_type', operator: 'is_not', value: 4 });
-  const before = structuredClone(f.album);
-  f.handleFileTypeSelect(2);
-  assert.equal(f.config.search.fileType, 4);
-  assert.deepEqual(f.album, before);
-  f.handleFileTypeSelect(0);
-  assert.deepEqual(f.album, before);
+test('browser media masks are normalized independently of Favorite filtering', t => {
+  const f = fixture(t);
+  f.browserFilters.favorite = 1;
+  for (const [input, expected] of [[4, 4], [5, 5], [7, 0], [NaN, 0], [-1, 0]]) {
+    f.setBrowserFileType(input);
+    assert.equal(f.config.search.fileType, expected);
+    assert.equal(f.browserFilters.favorite, 1);
+  }
 });

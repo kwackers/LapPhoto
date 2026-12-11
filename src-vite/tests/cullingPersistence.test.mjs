@@ -2,11 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import ts from 'typescript';
+import { functionSource } from './helpers/source.mjs';
 
 const apiSource = fs.readFileSync(new URL('../src/common/api.js', import.meta.url), 'utf8');
-const fnStart = apiSource.indexOf('export async function setFileCullingFlag');
-const fnEnd = apiSource.indexOf('\n}\n', fnStart) + 3;
-const apiSnippet = apiSource.slice(fnStart, fnEnd).replace('export async function ', 'async function ');
+const apiSnippet = functionSource(apiSource, 'setFileCullingFlag');
 
 function createApiSetCullingFlag(invokeImpl) {
   return new Function('invoke', `${apiSnippet}; return setFileCullingFlag;`)(invokeImpl);
@@ -304,9 +303,7 @@ test('rejected persistence rolls back and allows a later retry', async () => {
 
 for (const name of ['setFileRating', 'setFileFavorite']) {
   test(`${name} rejects invalid IDs and zero-row writes`, async () => {
-    const start = apiSource.indexOf(`export async function ${name}`);
-    const end = apiSource.indexOf('\n}\n', start) + 3;
-    const snippet = apiSource.slice(start, end).replace('export async function ', 'async function ');
+    const snippet = functionSource(apiSource, name);
     const calls = [];
     let result = 0;
     const api = new Function('invoke', `${snippet}; return ${name};`)(async (...args) => { calls.push(args); return result; });

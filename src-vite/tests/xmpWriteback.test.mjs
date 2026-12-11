@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import { declarationSource, readSource } from './helpers/source.mjs';
 import ts from 'typescript';
 import { computed, markRaw, ref } from 'vue';
 
-const menuSource = fs.readFileSync(new URL('../src/common/fileMenu.ts', import.meta.url), 'utf8');
-const locale = JSON.parse(fs.readFileSync(new URL('../src/locales/en.json', import.meta.url), 'utf8'));
-const availability = fs.readFileSync(new URL('../src/common/availability.ts', import.meta.url), 'utf8');
+const menuSource = readSource(new URL('../src/common/fileMenu.ts', import.meta.url));
+const locale = JSON.parse(readSource(new URL('../src/locales/en.json', import.meta.url)));
+const availability = readSource(new URL('../src/common/availability.ts', import.meta.url));
 const requiresOriginalAction = new Function(ts.transpile(availability.slice(availability.indexOf('const originalActions')).replace(/export /g, '')) + ';return requiresOriginalAction;')();
 const icons = Object.fromEntries([...new Set(menuSource.match(/\bIcon\w+/g))].map(name => [name, {}]));
 const menuCode = ts.transpile(menuSource.replace(/^import[\s\S]*?from ['"][^'"]+['"];?\n/gm, '').replace(/export /g, ''), { target: ts.ScriptTarget.ES2022 });
@@ -41,7 +41,7 @@ test('single and selection menus offer XMP save without an overwrite-import acti
   }
 });
 
-const actionsSource = fs.readFileSync(new URL('../src/common/fileActions.ts', import.meta.url), 'utf8');
+const actionsSource = readSource(new URL('../src/common/fileActions.ts', import.meta.url));
 const renameHelperStart = actionsSource.indexOf('export async function renameSingleFile');
 const renameHelperEnd = actionsSource.indexOf('export interface FileDeleteTarget', renameHelperStart);
 assert.ok(renameHelperStart >= 0 && renameHelperEnd > renameHelperStart);
@@ -50,7 +50,7 @@ const renameHelperCode = ts.transpile(
   { target: ts.ScriptTarget.ES2022 },
 );
 
-const content = fs.readFileSync(new URL('../src/components/Content.vue', import.meta.url), 'utf8');
+const content = readSource(new URL('../src/components/Content.vue', import.meta.url));
 const actionCode = content.slice(content.indexOf("    'save-xmp': async () => {"), content.indexOf("    'favorite':", content.indexOf("    'save-xmp': async () => {")));
 test('XMP save sends the complete selection and library identity, reporting partial failure', async () => {
   const requests = [], messages = [];
@@ -70,7 +70,7 @@ test('XMP save sends the complete selection and library identity, reporting part
   assert.deepEqual(requests[1], [[10], 'library-a']);
 });
 
-const apiSource = fs.readFileSync(new URL('../src/common/api.js', import.meta.url), 'utf8');
+const apiSource = readSource(new URL('../src/common/api.js', import.meta.url));
 const transferStart = apiSource.indexOf('export function renameFile(');
 const transferEnd = apiSource.indexOf('// delete a file\n', transferStart);
 assert.ok(transferStart >= 0 && transferEnd > transferStart);
@@ -176,10 +176,8 @@ test('content rename displays the backend reason and keeps the dialog open', asy
 });
 
 test('file info rename reports the backend reason without changing catalog fields', async () => {
-  const source = fs.readFileSync(new URL('../src/components/FileInfo.vue', import.meta.url), 'utf8');
-  const start = source.indexOf('const finishRename = async');
-  const end = source.indexOf('function formatGeoLocation', start);
-  assert.ok(start >= 0 && end > start);
+  const source = readSource(new URL('../src/components/FileInfo.vue', import.meta.url));
+  const finishRename = declarationSource(source, 'finishRename');
   const error = 'Destination XMP already exists: /target/photo.xmp';
   const f = transferFixture({ commandError: error });
   const messages = [];
@@ -191,7 +189,7 @@ test('file info rename reports the backend reason without changing catalog field
     combineFileName: (name, ext) => `${name}.${ext}`, renameFile: f.renameFile,
     cancelRename: () => { isRenaming.value = false; }, toast: { error: message => messages.push(message) }, t: key => key,
   };
-  const rename = new Function(...Object.keys(values), ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 }) +
+  const rename = new Function(...Object.keys(values), ts.transpile(finishRename, { target: ts.ScriptTarget.ES2022 }) +
     '; return finishRename;')(...Object.values(values));
   await rename();
   assert.ok(messages[0].includes(error));

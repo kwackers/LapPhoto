@@ -223,7 +223,7 @@ If you selected a custom database storage directory in Lap settings, delete that
 
 ## Build from Source
 
-Requirements: Node.js 20+, pnpm, Rust stable.
+Recommended: Node.js 24+, pnpm, Rust stable. The frontend test suite requires Node.js 24 or newer.
 
 ```bash
 # macOS system deps
@@ -244,6 +244,8 @@ cargo install tauri-cli --version "^2.0.0" --locked
 cd src-vite && pnpm install && cd ..
 cargo tauri dev
 ```
+
+For frontend validation, run `pnpm run test:setup`, `pnpm test` and `pnpm run build` from `src-vite`. See the [test guide and baseline audit](src-vite/tests/README.md) for setup, focused commands and the classification of the former failures.
 
 Distribution packages can link against the system libheif (1.17 or newer) instead of the bundled libheif and libde265. Set `LAP_SYSTEM_LIBHEIF=1` for the build. The submodules `third_party/libheif` and `third_party/libde265` are then not needed. HEVC decoding depends on the codec plugins of the system libheif.
 

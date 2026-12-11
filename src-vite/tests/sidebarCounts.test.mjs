@@ -7,7 +7,7 @@ const body = source.slice(source.indexOf('const getSidebarQueryCountAndSum ='), 
 test('sidebar query and collection totals ignore browser file type without changing the content query', async () => {
   for (const kind of ['query', 'collection']) {
     for (const mask of [0, 2, 4, 5]) {
-      const params = { searchFileType: mask, searchFolder: '/photos', tagId: 3 };
+      const params = { browserFilters: { favorite: 1 }, searchFileType: mask, searchFolder: '/photos', tagId: 3 };
       let received;
       const deps = { currentQuerySource: { value: kind }, currentQueryParams: { value: params },
         currentCollectionId: { value: 42 }, getCurrentQueryCountAndSum: () => {},
@@ -15,7 +15,8 @@ test('sidebar query and collection totals ignore browser file type without chang
         getQueryCountAndSum: p => { received = p; } };
       const fn = new Function(...Object.keys(deps), body + ';return getSidebarQueryCountAndSum;')(...Object.values(deps));
       await fn();
-      assert.deepEqual(received, { ...params, searchFileType: 0 });
+      assert.deepEqual(received, { ...params, searchFileType: 0, browserFilters: {} });
+      assert.deepEqual(params.browserFilters, { favorite: 1 });
       assert.equal(params.searchFileType, mask);
     }
   }
@@ -26,7 +27,9 @@ test('search sidebar count queries All and deduplicates text and visual matches'
   const body = source.slice(start, source.indexOf('async function refreshRequestedSidebarCount', start));
   const text = { searchFileType: 2, searchFileName: 'cat' };
   const image = { fileType: 2, searchText: 'cat' };
-  const deps = { currentQueryParams: {value: text}, currentImageSearchParams: {value: image},
+  const deps = { searchScopeCountAndSum: null, config: { main: { sidebarIndex: 0 } },
+    SIDEBAR: { LIBRARY: 0 }, LIB_ITEM: { SUBJECTS: 'subjects' }, libConfig: { library: { item: 'all-files' } },
+    currentQueryParams: {value: text}, currentImageSearchParams: {value: image},
     getMediaItemSize: file => Number(file?.size ?? 0) + Number(file?.companion_size ?? 0),
     imageSearchLanguageUnsupported: {value: false}, passesAlbumFilters: f => f.id !== 4,
     getQueryFiles: async p => { assert.equal(p.searchFileType, 0); return [{id:1,size:10},{id:2,size:20}]; },
