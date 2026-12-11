@@ -14,14 +14,16 @@ Executable baseline: [`4b6e3594`](https://github.com/kwackers/LapPhoto/commit/4b
 - [x] Prefer local originals for review crops and cache the cropped results, with cached-photo fallback for unavailable originals.
 - [x] Push source and verify the private recovery archive locally, including restoring source from the baseline plus the update without contacting upstream.
 
-Latest validation: 452 native tests passed, 10 ignored; full frontend suite 455 passed and 40 existing failures. Catalogue-copy and Windows checks passed, including group assignment/Undo, unchanged portrait reuse, and original-photo crop caching. Original face decisions were preserved. Dropbox cloud synchronisation and running the package on another Windows machine remain unverified.
+Executable validation: 452 native tests passed, 10 ignored. The current frontend source baseline is now 573 passed, 0 failed and 0 skipped; see the P1 completion record below. Catalogue-copy and Windows checks passed, including group assignment/Undo, unchanged portrait reuse, and original-photo crop caching. Original face decisions were preserved. Dropbox cloud synchronisation and running the package on another Windows machine remain unverified.
 
-## P1 — Establish a dependable frontend test baseline
+## P1 — Establish a dependable frontend test baseline (complete)
 
-- [ ] **P1.1** Classify all 40 existing failures into test setup, outdated expectations and actual application defects.
-- [ ] **P1.2** Repair missing mocks/dependencies and module-loading problems. Examples in the current results include missing `useAlbumRootPath` / `watch` test bindings, import/export handling and unavailable Playwright.
-- [ ] **P1.3** Investigate remaining assertion failures, including expectations affected by deliberate fork changes such as disabling the updater. Fix application defects where found; keep meaningful regression coverage.
-- [ ] **P1.4** Document repeatable test commands and any intentionally skipped tests with their reasons.
+- [x] **P1.1** Classify all 40 existing failures into test setup, outdated expectations and actual application defects.
+- [x] **P1.2** Repair missing mocks/dependencies and module-loading problems. Examples in the current results include missing `useAlbumRootPath` / `watch` test bindings, import/export handling and unavailable Playwright.
+- [x] **P1.3** Investigate remaining assertion failures, including expectations affected by deliberate fork changes such as disabling the updater. Fix application defects where found; keep meaningful regression coverage.
+- [x] **P1.4** Document repeatable test commands and any intentionally skipped tests with their reasons.
+
+Completed 11 December 2026 in [`958c00c3`](https://github.com/kwackers/LapPhoto/commit/958c00c3a188b254c968cda2605a0fe735411588). All 40 former failures are classified in the [test guide and audit](src-vite/tests/README.md). The full command includes browser and TypeScript tests: **573 passed, 0 failed, 0 skipped** on Windows. The production frontend build and the native media-server regression, including an offline-file refusal check, passed. Windows/Ubuntu CI is configured; hosted CI results are recorded separately. No production application code changed and the installed executable remains at the baseline above.
 
 Done when: the supported test suite passes, intentional exclusions are explicit, and new failures can be distinguished reliably from setup problems.
 
